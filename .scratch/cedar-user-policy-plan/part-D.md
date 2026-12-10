@@ -1,0 +1,351 @@
+# Part D — Credentials and network
+
+## Waits on other parts
+
+- T50 "Add the ask effect" waits on T49 "Prove convert and the default end to end" (slice S10, Part C)
+- T50 "Add the ask effect" waits on T33 "Prove prompts and trust end to end" (slice S6, Part B)
+- T50 "Add the ask effect" waits on T40 "Prove the verdict end to end" (slice S8, Part C)
+- T50 "Add the ask effect" waits on T20 "Prove coexist end to end" (slice S3, Part A)
+- T56 "Decide egress hosts and subnets" waits on T45 "Prove task decisions end to end" (slice S9, Part C)
+- T57 "Decide ingress ports and the host network mode" waits on T45 "Prove task decisions end to end" (slice S9, Part C)
+- T58 "Decide the CA certificates a box trusts" waits on T45 "Prove task decisions end to end" (slice S9, Part C)
+
+## Slices
+
+- S11 — Ask rules and credentials: Write an ask rule to keep a question, and approve a credential for one project.
+- S12 — Network and certificates: Open egress to a host, publish a port, share the host network or trust a CA certificate, and see each one decided.
+
+## Tasks
+
+### T50 — Add the ask effect
+  slice: S11
+  kind: task
+  covers: UPOL-182, UPOL-183, UPOL-184, UPOL-185, UPOL-186, UPOL-187
+  size: L
+  est: 300 code, 420 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: the headless error names the id of each ask rule, or its position, and says the user can change the rule
+  observability: one log line for each decision, with the principal, the action, the resource and the outcome
+  layers:
+    - outcome:
+      - crates/user-policy/src/outcome.rs: accepts @effect("ask") on a forbid; ask beats ignore, and a plain forbid beats ask
+      - crates/minimal/src/prompt.rs: offers only allow once, ignore once, abort and deny permanently for an ask rule, and names the rule
+      - crates/minimal/src/cmd/boxes/create.rs: fails with exit 2 naming the ask rule when there is no prompt and prints no rule
+      test: just test-one upol_ask_effect_accepted
+      test: just test-one upol_outcome_ask_beats_ignore
+      test: just test-one upol_ask_rule_prompt_choices
+      test: just test-one upol_ask_rule_prompt_names_rule
+      test: just test-one upol_ask_rule_headless_fails_naming_rule
+      test: just test-one upol_ask_rule_headless_prints_no_rule
+  produces: none
+  consumes: none
+  proof: A user writes an ask rule and is asked every time, with no way to allow it for good.
+  depends on:
+    - blocked by T20
+    - blocked by T33
+    - blocked by T40
+    - blocked by T49
+### T51 — Decide whether a box can access a credential
+  slice: S11
+  kind: task
+  covers: UPOL-188, UPOL-189, UPOL-190, UPOL-191, UPOL-226, UPOL-227
+  size: L
+  est: 360 code, 420 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: a refusal names the project and the credential
+  observability: one log line for each decision, with the principal, the action, the resource and the outcome
+  layers:
+    - credential:
+      - crates/user-policy/src/entities.rs: adds BoxCredential entities for a broker grant, a store item and a client_env value
+      - crates/minimal/src/credential_approval.rs: decides accessBoxCredential with the project as principal, after the check that the user holds the credential
+      - crates/minimal/src/mint.rs: mints a sealed member or sends a store reference only when every request is Allowed
+      test: just test-one upol_credential_entity_ids_and_attributes
+      test: just test-one upol_credential_access_request_project_principal
+      test: just test-one upol_client_env_credential_no_read_host_variable
+      test: just test-one upol_missing_credential_refused_before_decision
+      test: just test-one upol_ignored_credential_in_box_record
+      test: just test-one upol_credential_minted_only_when_allowed
+  produces: none
+  consumes: none
+  proof: A project that is not approved for a credential gets no credential in its box.
+  depends on:
+    - blocked by T50
+### T52 — Decide the request and the coexist requests of an item together
+  slice: S11
+  kind: task
+  covers: UPOL-195, UPOL-196, UPOL-197, UPOL-198, UPOL-199, UPOL-229
+  size: L
+  est: 340 code, 420 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: the question names the item and the principal of each request that it covers
+  observability: one log line for each decision, with the principal, the action, the resource and the outcome
+  layers:
+    - lifecycle:
+      - crates/boxes/src/client/handler.rs: decides a coexist request for each principal when a credential or network request is Allowed, and takes effect only when all are Allowed
+      - crates/minimal/src/prompt.rs: asks one question for the item and each Undecided request that it covers
+      test: just test-one upol_network_credential_coexist_requests_for_every_principal
+      test: just test-one upol_network_credential_needs_request_and_coexist
+      test: just test-one upol_network_credential_denied_names
+      test: just test-one upol_network_credential_ignored_left_out
+      test: just test-one upol_network_credential_prompt_names_principal_and_item
+      test: just test-one upol_network_credential_one_prompt_per_item
+  produces: none
+  consumes: none
+  proof: One question approves an item for its request and for every principal that must coexist with it.
+  depends on:
+    - blocked by T51
+### T53 — Ask about a credential and combine with the organization table
+  slice: S11
+  kind: task
+  covers: UPOL-192, UPOL-200, UPOL-234, UPOL-235
+  size: L
+  est: 300 code, 280 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: the question says which project and which credential, and what an approval lets the code in the box do
+  observability: one log line for each decision, with the principal, the action, the resource and the outcome
+  layers:
+    - combine:
+      - crates/minimal/src/credential_approval.rs: consults the organization table when the user outcome is Undecided, and asks only when the combined decision is ask
+      - crates/client-config/src/credential_rules.rs: denies, then asks, then allows across the two sources
+      - crates/minimal/src/prompt.rs: says which project and which credential, and what an approval lets the code do; offers no permanent allow under an organization ask
+      test: just test-one upol_yes_flag_does_not_answer_credential_prompt
+      test: just test-one upol_credential_prompt_states_project_credential_and_effect
+      test: just test-one upol_undecided_credential_consults_organization_table
+      test: just test-one upol_organization_ask_prompt_choices
+  produces: none
+  consumes: none
+  proof: A credential that the organization allows needs no question, and one that it asks about cannot be allowed for good.
+  depends on:
+    - blocked by T51
+### T54 — Convert credential rules to Cedar
+  slice: S11
+  kind: task
+  covers: UPOL-219, UPOL-220, UPOL-221
+  size: M
+  est: 200 code, 210 tests
+  executor: agent
+  difficulty: routine
+  model: standard
+  diagnostics: the comment for an ask default says that an organization allow default decides an unmatched request
+  observability: one log line for each converted credential rule
+  layers:
+    - convert:
+      - crates/user-policy/src/convert.rs: writes accessBoxCredential rules for a [credential-rules] table, and a comment for an ask default
+      - crates/client-config/src/credential_rules.rs: exposes the rules for conversion
+      test: just test-one upol_convert_credential_rule_with_project
+      test: just test-one upol_convert_credential_rule_without_project
+      test: just test-one upol_convert_unspecified_ask_writes_comment
+  produces: none
+  consumes: none
+  proof: Running min policy convert keeps each approved project approved for its credential.
+  depends on:
+    - blocked by T51
+### T55 — Prove ask rules and credentials end to end
+  slice: S11
+  kind: integration
+  covers: none
+  size: S
+  est: 120 code, 70 tests
+  executor: agent
+  difficulty: routine
+  model: light
+  diagnostics: a failed case prints the request and the outcome
+  observability: the case reads the decision log lines
+  layers:
+    - e2e:
+      - crates/minimal/tests/cli.rs: cases for an ask rule, an approved credential and an organization allow
+      test: just test-one upol_s11_end_to_end
+  produces: none
+  consumes: none
+  proof: Write an ask rule to keep a question, and approve a credential for one project.
+  depends on:
+    - blocked by T50
+    - blocked by T51
+    - blocked by T52
+    - blocked by T53
+    - blocked by T54
+### T56 — Decide egress hosts and subnets
+  slice: S12
+  kind: task
+  covers: UPOL-201, UPOL-202, UPOL-203, UPOL-204, UPOL-205, UPOL-206
+  size: L
+  est: 340 code, 420 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: a denial names the host or subnet, the principal and the rule
+  observability: one log line for each decision, with the principal, the action, the resource and the outcome
+  layers:
+    - egress:
+      - crates/user-policy/src/entities.rs: adds BoxEgress entities for a host and a subnet, with kind and value
+      - crates/mfile/src/expand.rs: decides a setBoxEgress request for each added host, and none for a flag, [upstream] or a default
+      - crates/boxes/src/core/egress.rs: leaves out an Ignored host only, and keeps the service credential
+      test: just test-one upol_egress_entity_ids_and_attributes
+      test: just test-one upol_egress_item_set_request
+      test: just test-one upol_service_host_set_request
+      test: just test-one upol_loadout_egress_decided_before_join
+      test: just test-one upol_ignored_service_host_leaves_rest
+      test: just test-one upol_principal_less_values_make_no_request
+  produces: none
+  consumes: none
+  proof: A project that opens egress to a host is asked, and an ignored host leaves the rest of its service in place.
+  depends on:
+    - blocked by T45
+    - blocked by T55
+### T57 — Decide ingress ports and the host network mode
+  slice: S12
+  kind: task
+  covers: UPOL-207, UPOL-208, UPOL-209, UPOL-210, UPOL-211, UPOL-212
+  size: L
+  est: 300 code, 420 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: a denial names the port or the mode, the project and the rule
+  observability: one log line for each decision, with the principal, the action, the resource and the outcome
+  layers:
+    - network:
+      - crates/user-policy/src/entities.rs: adds BoxIngress and BoxNetworkMode entities
+      - crates/mfile/src/expand.rs: decides setBoxIngress for a mapping and a dynamic range, and setBoxNetworkMode for host_ip only
+      test: just test-one upol_ingress_entity_ids_and_attributes
+      test: just test-one upol_ingress_mapping_set_request
+      test: just test-one upol_ingress_dynamic_range_set_request
+      test: just test-one upol_network_mode_entity
+      test: just test-one upol_host_ip_mode_set_request
+      test: just test-one upol_narrower_modes_make_no_request
+  produces: none
+  consumes: none
+  proof: A project that publishes a port or shares the host network is asked first.
+  depends on:
+    - blocked by T45
+    - blocked by T55
+### T58 — Decide the CA certificates a box trusts
+  slice: S12
+  kind: task
+  covers: UPOL-213, UPOL-214, UPOL-215, UPOL-216, UPOL-228
+  size: L
+  est: 260 code, 350 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: a denial names the certificate subject and fingerprint and the rule
+  observability: one log line for each decision, with the principal, the action, the resource and the outcome
+  layers:
+    - certs:
+      - crates/user-policy/src/entities.rs: adds BoxCertificate entities by SHA-256 fingerprint
+      - crates/minimal/src/trusted_cas.rs: decides setBoxCertificate for each entry, and a readHostFile request first for a file source
+      test: just test-one upol_certificate_entity_and_attributes
+      test: just test-one upol_trusted_ca_set_request
+      test: just test-one upol_trusted_ca_file_read_request
+      test: just test-one upol_ignored_network_items_in_verdict_and_record
+      test: just test-one upol_trusted_ca_keychain_and_pem_make_no_extra_request
+  produces: none
+  consumes: none
+  proof: A certificate enters the box only when its request is Allowed.
+  depends on:
+    - blocked by T45
+    - blocked by T55
+### T59 — Send network and certificate verdicts to the daemon
+  slice: S12
+  kind: task
+  covers: UPOL-217, UPOL-218
+  size: M
+  est: 240 code, 140 tests
+  executor: agent
+  difficulty: needs care
+  model: standard
+  diagnostics: the refusal names the item that the verdict left out
+  observability: one log line for each decision, with the principal, the action, the resource and the outcome
+  layers:
+    - verdict:
+      - crates/boxes/src/wire/policy.rs: one verdict entry for each egress item, ingress item, network mode and certificate
+      - crates/boxes/src/daemon/composer.rs: refuses a box whose verdict has no entry for a declared item
+      test: just test-one upol_verdict_covers_network_and_certificate_items
+      test: just test-one upol_network_verdict_fails_closed
+  produces: none
+  consumes: none
+  proof: The daemon refuses a box that declares an egress item the verdict did not name.
+  depends on:
+    - blocked by T56
+    - blocked by T57
+    - blocked by T58
+### T60 — Give a task box the same requests and describe the change
+  slice: S12
+  kind: task
+  covers: UPOL-193, UPOL-222, UPOL-225
+  size: M
+  est: 200 code, 140 tests
+  executor: agent
+  difficulty: routine
+  model: standard
+  diagnostics: the release note says a project with these settings asks once for each item
+  observability: one log line for each request of a task box, as for a session box
+  layers:
+    - task:
+      - crates/minimal/src/task.rs: decides the same credential and network requests for a task box
+      - crates/user-policy/src/default_policy.cedar: adds commented examples for credentials, egress, ingress and host_ip
+      - docs/reference/user-policy.md: describes the new actions, resources and the ask annotation
+      test: just test-one upol_task_box_gets_same_network_and_credential_requests
+      test: just test-one upol_default_policy_network_credential_examples
+  produces: none
+  consumes: none
+  proof: A task that opens egress to a host is asked the same question as a session box.
+  depends on:
+    - blocked by T59
+### T61 — Let --yes answer network requests once
+  slice: S12
+  kind: task
+  covers: UPOL-230, UPOL-231, UPOL-232, UPOL-233
+  size: M
+  est: 200 code, 280 tests
+  executor: agent
+  difficulty: needs care
+  model: standard
+  diagnostics: the refusal for an ask rule names the rule
+  observability: one log line for each decision, with the principal, the action, the resource and the outcome
+  layers:
+    - yes:
+      - crates/minimal/src/prompt.rs: with --yes, answers an Undecided egress, ingress, mode or certificate request as allow once, skips the trust prompt, and writes no rule
+      - crates/minimal/src/cmd/boxes/create.rs: fails with exit 2 for an ask rule, and lets --no-prompt win
+      test: just test-one upol_yes_flag_answers_network_prompts_once
+      test: just test-one upol_yes_flag_does_not_answer_ask_rule
+      test: just test-one upol_yes_flag_skips_trust_prompt
+      test: just test-one upol_no_prompt_overrides_yes_flag
+  produces: none
+  consumes: none
+  proof: A script that passes --yes opens a host in the box once and writes no rule.
+  depends on:
+    - blocked by T59
+### T62 — Prove network and certificates end to end
+  slice: S12
+  kind: integration
+  covers: none
+  size: S
+  est: 120 code, 70 tests
+  executor: agent
+  difficulty: routine
+  model: light
+  diagnostics: a failed case prints the request and the outcome
+  observability: the case reads the decision log lines
+  layers:
+    - e2e:
+      - crates/minimal/tests/cli.rs: cases for egress, ingress, host_ip, a certificate and --yes
+      test: just test-one upol_s12_end_to_end
+  produces: none
+  consumes: none
+  proof: Open egress to a host, publish a port, share the host network or trust a CA certificate, and see each one decided.
+  depends on:
+    - blocked by T56
+    - blocked by T57
+    - blocked by T58
+    - blocked by T59
+    - blocked by T60
+    - blocked by T61
