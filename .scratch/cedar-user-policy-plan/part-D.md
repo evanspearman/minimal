@@ -14,7 +14,7 @@
 
 - S11 — Ask rules and credentials: Write an ask rule to keep a question, and approve a credential for one project.
 - S12 — Network and certificates: Open egress to a host, publish a port, share the host network or trust a CA certificate, and see each one decided.
-- S13 — Decide again at restart and resume: Change the policy for a stopped box, start it again, and see its requests decided under the new policy.
+- S13 — Decide again at restart and resume: Change the policy for a stopped box, start it again, and see its mounts, network items, credentials and start hooks decided under the new policy, while a file copied into the box earlier is still there.
 
 ## Design
 
@@ -24,7 +24,7 @@
 - The rules writer, `crates/user-policy/src/rules.rs`, finds a rule that nearly matches an Undecided request except for its pin, and writes the rule that a permanent answer or a headless refusal prints. `crates/user-policy/src/convert.rs` turns allow, deny and ignore rules and globs into `permit` and `forbid` rules that match the schema.
 - `crates/minimal` asks and refuses. `crates/minimal/src/prompt.rs` is the one place a question is built and answered, and the headless refusal and the `--yes` answer pass through it. A command never decides a request itself.
 - A credential request has one effective outcome. `crates/minimal/src/credential_approval.rs` takes the user policy's outcome for an `accessBoxCredential` request, consults the organization's table in `crates/client-config/src/credential_rules.rs` as the architecture of record states, and returns the outcome that every later step reads: the question, the coexist requests and the mint.
-- A restart and a resume run the same gate as a creation, with the principals that the box record names, so an allow once holds for one run and a later forbid reaches the box at its next start.
+- A restart and a resume run the same gate as a creation, with the principals that the box record names, so an allow once for a mount, a network item, a credential or a start hook holds for one run, and a later forbid reaches those items at the box's next start. The gate covers only what a start applies. A host file copied into the box, a package installed in it and a certificate trusted in it stay on the box's disk until the user removes them, and the gate does not undo them.
 - A coexist request is decided after its request is Allowed, for each principal in the box, and a box item takes effect only when the request and every coexist request on it are Allowed.
 
 ### Evidence
@@ -506,8 +506,9 @@
       - crates/minimal/src/cmd/boxes/attach.rs: a resume runs the same gate
       - crates/minimal/src/credential_approval.rs: a credential whose request is not Allowed in the run does not take effect, and the sealed values of an earlier run are not used
       test: just test-one upol_restart_decides_requests_again
+      test: just test-one upol_restart_keeps_copied_and_installed_items
   produces: none
   consumes: none
-  proof: Change the policy for a stopped box, start it again, and see its requests decided under the new policy.
+  proof: Change the policy for a stopped box, start it again, and see its mounts, network items, credentials and start hooks decided under the new policy, while a file copied into the box earlier is still there.
   depends on:
     - blocked by T62
