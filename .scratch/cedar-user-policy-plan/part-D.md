@@ -14,6 +14,7 @@
 
 - S11 — Ask rules and credentials: Write an ask rule to keep a question, and approve a credential for one project.
 - S12 — Network and certificates: Open egress to a host, publish a port, share the host network or trust a CA certificate, and see each one decided.
+- S13 — Decide again at restart and resume: Change the policy for a stopped box, start it again, and see its requests decided under the new policy.
 
 ## Design
 
@@ -23,6 +24,7 @@
 - The rules writer, `crates/user-policy/src/rules.rs`, finds a rule that nearly matches an Undecided request except for its pin, and writes the rule that a permanent answer or a headless refusal prints. `crates/user-policy/src/convert.rs` turns allow, deny and ignore rules and globs into `permit` and `forbid` rules that match the schema.
 - `crates/minimal` asks and refuses. `crates/minimal/src/prompt.rs` is the one place a question is built and answered, and the headless refusal and the `--yes` answer pass through it. A command never decides a request itself.
 - A credential request has one effective outcome. `crates/minimal/src/credential_approval.rs` takes the user policy's outcome for an `accessBoxCredential` request, consults the organization's table in `crates/client-config/src/credential_rules.rs` as the architecture of record states, and returns the outcome that every later step reads: the question, the coexist requests and the mint.
+- A restart and a resume run the same gate as a creation, with the principals that the box record names, so an allow once holds for one run and a later forbid reaches the box at its next start.
 - A coexist request is decided after its request is Allowed, for each principal in the box, and a box item takes effect only when the request and every coexist request on it are Allowed.
 
 ### Evidence
@@ -247,15 +249,15 @@
   executor: agent
   difficulty: routine
   model: standard
-  diagnostics: the comment for an ask default says that an organization allow default decides an unmatched request
+  diagnostics: the comment for a default says what the suggested rule does and what the old default did
   observability: one log line for each converted credential rule
   layers:
     - convert:
-      - crates/user-policy/src/convert.rs: writes accessBoxCredential rules for a [credential-rules] table, and a comment for an ask default
+      - crates/user-policy/src/convert.rs: writes accessBoxCredential rules for a [credential-rules] table, and a comment for each unspecified default
       - crates/client-config/src/credential_rules.rs: exposes the rules for conversion
       test: just test-one upol_convert_credential_rule_with_project
       test: just test-one upol_convert_credential_rule_without_project
-      test: just test-one upol_convert_unspecified_ask_writes_comment
+      test: just test-one upol_convert_unspecified_default_writes_comment
   produces: none
   consumes: none
   proof: Running min policy convert keeps each approved project approved for its credential.
@@ -300,11 +302,11 @@
     - egress:
       - crates/user-policy/src/entities.rs: adds BoxEgress entities for a host and a subnet, with kind and value
       - crates/mfile/src/expand.rs: decides a setBoxEgress request for each added host, and none for a flag, [upstream] or a default
-      - crates/boxes/src/core/egress.rs: leaves out an Ignored host only, and keeps the service credential
+      - crates/boxes/src/core/egress.rs: keeps an Ignored host in the expanded spec and marks it Ignored in the verdict, and keeps the service credential
       test: just test-one upol_egress_entity_ids_and_attributes
       test: just test-one upol_egress_item_set_request
       test: just test-one upol_service_host_set_request
-      test: just test-one upol_loadout_egress_decided_before_join
+      test: just test-one upol_loadout_egress_decided_before_start
       test: just test-one upol_ignored_service_host_leaves_rest
       test: just test-one upol_principal_less_values_make_no_request
   produces: none
@@ -393,9 +395,9 @@
 ### T60 — Add the default examples and describe the change
   slice: S12
   kind: task
-  covers: UPOL-222, UPOL-223, UPOL-225
+  covers: UPOL-222, UPOL-223, UPOL-225, UPOL-237
   size: M
-  est: 120 code, 180 tests
+  est: 120 code, 260 tests
   executor: agent
   difficulty: routine
   model: standard
@@ -404,10 +406,12 @@
   layers:
     - docs:
       - crates/user-policy/src/default_policy.cedar: adds commented examples for credentials, egress, ingress and host_ip
-      - docs/reference/user-policy.md: describes the new actions, resources and the ask annotation
+      - docs/reference/user-policy.md: describes the new actions, resources and the ask annotation, and warns that only the fingerprint identifies a certificate
+      - docs/specs/28-spec-box-cli/28-spec-box-cli.md: states the --yes and --no-prompt flags on box start, box run and session start
       test: just test-one upol_default_policy_network_credential_examples
       test: just test-one upol_reference_describes_network_credential_actions
       test: just test-one upol_release_notes_state_network_approvals
+      test: just test-one upol_spec28_describes_yes_and_no_prompt_flags
   produces: none
   consumes: none
   proof: A new install has commented examples of a credential rule and a network rule, and the reference page names the new actions.
@@ -462,3 +466,48 @@
     - blocked by T59
     - blocked by T60
     - blocked by T61
+    - blocked by T74
+### T74 — Say what an approval of a certificate, a wide subnet or host_ip allows
+  slice: S12
+  kind: task
+  covers: UPOL-236
+  size: M
+  est: 80 code, 120 tests
+  executor: agent
+  difficulty: routine
+  model: standard
+  diagnostics: the prompt shows the item and what approving it lets the box do, so a person can tell why it asked
+  observability: none: the prompt text adds no behaviour at run time
+  layers:
+    - prompt:
+      - crates/minimal/src/prompt.rs: when the question is about a certificate, a subnet that covers every address or the host_ip mode, the prompt says what an approval lets the box do. It says that the holder of the certificate's key can pass for any site to code in the box, that the box can reach every address, or that the box shares the host's network. It prints on the question, only while min runs interactively, and the test pins the exact text.
+      test: just test-one upol_prompt_states_what_certificate_subnet_and_host_ip_allow
+  produces: none
+  consumes: none
+  proof: A question about a CA certificate, about every address or about the host network says what an approval lets the box do.
+  depends on:
+    - blocked by T56
+    - blocked by T57
+    - blocked by T58
+### T75 — Decide the requests again at restart and resume
+  slice: S13
+  kind: task
+  covers: UPOL-238
+  size: L
+  est: 300 code, 360 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: a refusal at restart names the item, the principal and the rule, as at creation
+  observability: one log line for each decision at restart, with the principal, the action, the resource and the outcome
+  layers:
+    - lifecycle:
+      - crates/minimal/src/cmd/boxes/lifecycle.rs: a restart runs the same gate as a creation, with the principals that the box record names, before it sends the RPC
+      - crates/minimal/src/cmd/boxes/attach.rs: a resume runs the same gate
+      - crates/minimal/src/credential_approval.rs: a credential whose request is not Allowed in the run does not take effect, and the sealed values of an earlier run are not used
+      test: just test-one upol_restart_decides_requests_again
+  produces: none
+  consumes: none
+  proof: Change the policy for a stopped box, start it again, and see its requests decided under the new policy.
+  depends on:
+    - blocked by T62

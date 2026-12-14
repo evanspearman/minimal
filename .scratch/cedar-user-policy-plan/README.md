@@ -23,7 +23,7 @@ lines.
 | A Policy core | S0 host variables, S1 host files and box files, S2 hash pins, S3 coexist | 74 | 20 |
 | B Principals and prompts | S4 packages, S5 hooks, S6 prompts and trust, S7 loadouts | 58 | 17 |
 | C Verdict, mounted paths and convert | S8 see what was ignored, S9 one start path and mounted host paths, S10 convert and default | 39 | 11 |
-| D Credentials and network | S11 ask rules and credentials, S12 network and certificates | 51 | 13 |
+| D Credentials and network | S11 ask rules and credentials, S12 network and certificates, S13 decide again at restart and resume | 51 | 13 |
 
 Parts wait on each other in this order: 0, then A, then B and C, then D. Part B waits on
 the first and hash slices of A. Part C waits on A and B. Part D waits on A, B
@@ -66,3 +66,11 @@ Spec 32 no longer names a session or a task in a requirement. A requirement stat
 - Slice S9 is "One start path and mounted host paths". T41 makes `min task run` start its box through the shared gate and drop the gate of its own. T42 and T43 decide the patches that mount a host path, in a new `box_mounts.rs` that any box uses. T44 and the second verdict check are gone. T60 lost its `task.rs` wiring.
 - Part 0 still says "patch" until it lands. The spec's requirement names for mounted patches are `upol_mounted_patch_*`.
 - Open question for the author: T60's `observability:` is `none`, and the tree has a signal it could use (the plan check asks about it at checkpoint 2).
+
+## After Bryan's review of 2026-12-12
+
+- UPOL-238 (new): a restart and a resume decide the requests again, so an allow once holds for one run. T75 is the new task, in slice S13.
+- An organization's default is a vote (BEP-107), and UPOL-225 says so in the release notes. No task changes for it.
+- An Ignored network item stays declared and the verdict marks it. T56 keeps the host in the expanded spec.
+- UPOL-236 (new): T74 says what an approval of a certificate, a wide subnet or host_ip allows. UPOL-237 (new): T60 amends spec 28 for the two flags.
+- UPOL-067 and UPOL-225 now name release-note checks, UPOL-221 covers all three defaults, and UPOL-192 covers a coexist request of a credential.
