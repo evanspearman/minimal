@@ -15,6 +15,119 @@
 - S11 — Ask rules and credentials: Write an ask rule to keep a question, and approve a credential for one project.
 - S12 — Network and certificates: Open egress to a host, publish a port, share the host network or trust a CA certificate, and see each one decided.
 
+## Design
+
+- A new crate `crates/user-policy` holds the policy engine. `src/lib.rs` loads `user_policy.cedar` from the config directory and checks it against the embedded schema, and `minimal` calls it for every request.
+- The outcome mapping is one pure function in `crates/user-policy/src/outcome.rs`. It takes a summary of the Cedar answer, which is the decision, the matching rules and their `@effect` annotations, and returns Allowed, Ignored, Denied or Undecided. Nothing in it reads a file, a clock or global state, so a model checker can read the whole function.
+- Entities and the request context are built in `crates/user-policy/src/entities.rs`: Project entities with `path`, `sha256`, `upstream_url` and `upstream_commit`, and `context.box`. The content hash of a principal is `crates/user-policy/src/hash.rs`, a SHA-256 over a versioned header and the principal's files, with no git and no ignore file, and with a symlink hashed as its target text.
+- The rules writer, `crates/user-policy/src/rules.rs`, finds a rule that nearly matches an Undecided request except for its pin, and writes the rule that a permanent answer or a headless refusal prints. `crates/user-policy/src/convert.rs` turns allow, deny and ignore rules and globs into `permit` and `forbid` rules that match the schema.
+- `crates/minimal` asks and refuses. `crates/minimal/src/prompt.rs` is the one place a question is built and answered, and the headless refusal and the `--yes` answer pass through it. A command never decides a request itself.
+- A credential request has one effective outcome. `crates/minimal/src/credential_approval.rs` takes the user policy's outcome for an `accessBoxCredential` request, consults the organization's table in `crates/client-config/src/credential_rules.rs` as the architecture of record states, and returns the outcome that every later step reads: the question, the coexist requests and the mint.
+- A coexist request is decided after its request is Allowed, for each principal in the box, and a box item takes effect only when the request and every coexist request on it are Allowed.
+
+### Evidence
+
+#### UPOL-183
+  tool: kani
+  items: kani_outcome_mapping_is_total
+  statement:
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn kani_outcome_mapping_is_total() {
+        let s: ResponseSummary = kani::any();
+        kani::assume(s.matched.len() <= 4);
+        kani::assume(s.decision == CedarDecision::Deny);
+        kani::assume(!s.has_evaluation_error);
+        kani::assume(s.matched.iter().any(|m| *m == Mark::Ask));
+        kani::assume(s.matched.iter().all(|m| *m != Mark::None));
+        assert_eq!(map_outcome(&s), Outcome::Undecided);
+    }
+  bound: up to 4 matched rules, each with the ignore mark, the ask mark or no mark, with and without an evaluation error, unwind bound 5
+  narrower: the spec's domain is any number of matched rules, and a response with more than 4 is not checked. The call into Cedar and the reading of the annotations are left to the example tests
+  controls:
+    - map_outcome returns Ignored when any matched rule carries the ignore mark, whatever else is matched
+  expected:
+    - kani_outcome_mapping_is_total: VERIFICATION SUCCESSFUL at unwind 5 within 600 seconds
+    - control 1: VERIFICATION FAILED on the assertion
+  assumptions:
+    - the summary holds one mark for each matched forbid rule, built from the Cedar response
+  lane: kani
+#### UPOL-195
+  tool: proptest
+  items: upol_network_credential_coexist_requests_for_every_principal
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_network_credential_coexist_requests_for_every_principal(b in any_box(), items in prop::collection::vec(any_item_with_outcome(), 0..16)) {
+            let reqs = coexist_requests(&b, &items);
+            for item in items.iter().filter(|i| i.outcome == Outcome::Allowed) {
+                for p in b.principals() {
+                    let n = reqs.iter().filter(|r| r.item == item.id && r.principal == p && r.action == coexist_action(item.kind)).count();
+                    prop_assert_eq!(n, 1);
+                }
+            }
+        }
+    }
+  bound: proptest default 256 cases, boxes with a project, up to 4 loadouts and up to 4 packages from a non-default upstream, and up to 15 items of the five kinds
+  narrower: boxes with more than 4 loadouts or packages and lists of 16 or more items are not generated. The decision of each coexist request is left to the example tests
+  controls:
+    - coexist_requests leaves out the last loadout of the box
+  expected:
+    - upol_network_credential_coexist_requests_for_every_principal: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-196
+  tool: proptest
+  items: upol_network_credential_needs_request_and_coexist
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_network_credential_needs_request_and_coexist(request in any_outcome(), coexist in prop::collection::vec(any_outcome(), 0..64)) {
+            let all_allowed = request == Outcome::Allowed && coexist.iter().all(|o| *o == Outcome::Allowed);
+            prop_assert_eq!(item_takes_effect(request, &coexist), all_allowed);
+            let any_denied = request == Outcome::Denied || coexist.iter().any(|o| *o == Outcome::Denied);
+            if any_denied {
+                prop_assert!(activation_result(request, &coexist).is_err());
+            }
+        }
+    }
+  bound: proptest default 256 cases, coexist lists of 0 to 63 outcomes
+  narrower: lists of 64 or more outcomes are not generated. The effect of the item in a running box and the use of the effective outcome of UPOL-234 for a credential are left to the example tests
+  controls:
+    - item_takes_effect ignores the coexist outcomes and reads the request outcome alone
+    - activation_result succeeds when a coexist outcome is Denied and the request outcome is Allowed
+  expected:
+    - upol_network_credential_needs_request_and_coexist: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-227
+  tool: proptest
+  items: upol_credential_minted_only_when_allowed
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_credential_minted_only_when_allowed(request in any_outcome(), coexist in prop::collection::vec(any_outcome(), 0..64)) {
+            let mints = may_mint_member(request, &coexist);
+            let all_allowed = request == Outcome::Allowed && coexist.iter().all(|o| *o == Outcome::Allowed);
+            prop_assert_eq!(mints, all_allowed);
+        }
+    }
+  bound: proptest default 256 cases, coexist lists of 0 to 63 outcomes
+  narrower: lists of 64 or more outcomes are not generated. The minting of the sealed member and the sending of the store reference are left to the example tests
+  controls:
+    - may_mint_member ignores the coexist outcomes and reads the request outcome alone
+  expected:
+    - upol_credential_minted_only_when_allowed: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+
 ## Tasks
 
 ### T50 — Add the ask effect
@@ -118,7 +231,7 @@
       - crates/minimal/src/prompt.rs: says which project and which credential, and what an approval lets the code do; offers no permanent allow under an organization ask
       test: just test-one upol_yes_flag_does_not_answer_credential_prompt
       test: just test-one upol_credential_prompt_states_project_credential_and_effect
-      test: just test-one upol_undecided_credential_consults_organization_table
+      test: just test-one upol_credential_effective_outcome_consults_organization_table
       test: just test-one upol_organization_ask_prompt_choices
   produces: none
   consumes: none
@@ -280,9 +393,9 @@
 ### T60 — Give a task box the same requests and describe the change
   slice: S12
   kind: task
-  covers: UPOL-193, UPOL-222, UPOL-225
+  covers: UPOL-193, UPOL-222, UPOL-223, UPOL-225
   size: M
-  est: 200 code, 140 tests
+  est: 200 code, 260 tests
   executor: agent
   difficulty: routine
   model: standard
@@ -295,6 +408,8 @@
       - docs/reference/user-policy.md: describes the new actions, resources and the ask annotation
       test: just test-one upol_task_box_gets_same_network_and_credential_requests
       test: just test-one upol_default_policy_network_credential_examples
+      test: just test-one upol_reference_describes_network_credential_actions
+      test: just test-one upol_release_notes_state_network_approvals
   produces: none
   consumes: none
   proof: A task that opens egress to a host is asked the same question as a session box.

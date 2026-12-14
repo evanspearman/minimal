@@ -20,22 +20,16 @@ meanings in the tree. This part does not touch them.
 | `PatchedBuild` and `patched_slot` (`crates/op/src/patched.rs`, `crates/common/src/spec_hash.rs`) | A development build against edited dependencies. |
 | `vendor/*/patches`, the Cargo `[patch]` table, and the word "dispatch" | Not this concept. |
 | The `[patches]` table of the 0.8 `user_policy.toml` | It is the 0.8 file format. The convert command in slice S10 reads it by that name. |
-| The serialised names on the wire and in box records: `patches`, and the `Wire…Patch…` field names | An older daemon or client ignores a field it does not know. Each would then drop the files. The Rust names change and the serialised names stay. |
 
-I assume the choices in the last two rows. They are open questions below.
 
-## Open questions
+## Decisions
 
-- **Old key name.** After the rename, the config key is `attachments`. I assume
-  `patches` and `patch` stay accepted as aliases with no warning, because the
-  user-facing text rule forbids a new line before the box shell on a healthy
-  start. A person must decide whether to remove them in a later release and
-  whether `min` says so anywhere.
-- **Wire names.** I assume the serialised names stay `patches`. A person must
-  confirm that no reader of the wire or of the box records needs the new name.
-- **Task key.** Today `patch` is the canonical key of a task, and `patches` is its
-  alias (`crates/mfile/src/tasks.rs`). I assume the canonical key becomes
-  `attachments`, and `attachment`, `patches` and `patch` are aliases.
+Decided by the author. None is open.
+
+- **Old key name.** The config key is `attachments`. `patches` and `patch` stay accepted as aliases with no warning, because the user-facing text rule forbids a new line before the box shell on a healthy start. A later change removes the aliases.
+- **Wire names.** The serialised names change with the Rust names: `patches` becomes `attachments`, and the `Wire…Patch…` names become `Wire…Attachment…`. The repository does not support a client and a daemon of different versions, so the wire keeps no old name and no alias.
+- **Task key.** The canonical key of a task is `attachments`. `attachment`, `patches` and `patch` stay aliases, as for the other config files.
+- **Stored records.** A box record on disk and a stored spec use the new serialised name when written. They accept the old name when read, so a box that was created before the change still shows its files. This is the planner's choice and the one place where an old name survives outside a config file.
 
 ## Slices
 
@@ -109,7 +103,7 @@ its own pull request, as the repository rule on renames requires.
   layers:
     - mfile:
       - crates/mfile/src/lib.rs: EnvPatches, PatchSetting and PatchHomeError become EnvAttachments, AttachmentSetting and AttachmentHomeError
-      - crates/mfile/src/spec.rs: the `patches` export field in the stored spec is renamed in Rust, and its serialised name stays
+      - crates/mfile/src/spec.rs: the `patches` export field in the stored spec is renamed to `attachments` in Rust and in the serialised form, and the reader accepts `patches` as an alias
       - crates/mfile/src/package_composable.rs: uses the new names
       - crates/mfile/src/project_composable.rs: uses the new names
     - mctx:
@@ -142,11 +136,11 @@ its own pull request, as the repository rule on renames requires.
   observability: none: a rename adds no runtime behaviour
   layers:
     - core:
-      - crates/boxes/src/core/primitives.rs: Patch, Patches and the destination types become Attachment, Attachments and the matching names, and each `serde` name stays
+      - crates/boxes/src/core/primitives.rs: Patch, Patches and the destination types become Attachment, Attachments and the matching names, and the serialised names change with them
       - crates/boxes/src/core/compose.rs: the composition of attachments, its errors and its conflict type are renamed
       - crates/boxes/src/core/compose/conflict.rs: uses the new names
       - crates/boxes/src/core/enumerate.rs: the enumeration of attachment files is renamed
-      - crates/boxes/src/core/loadout.rs: the field is renamed in Rust and keeps its serialised name
+      - crates/boxes/src/core/loadout.rs: the field is renamed in Rust and in the serialised form
       - crates/boxes/src/core/policy.rs: the policy that holds the expanded rows is renamed
       - crates/boxes/docs/COMPOSITION.md: the composition note says attachment
       test: just test-one compose_attachment_conflict
@@ -170,10 +164,11 @@ its own pull request, as the repository rule on renames requires.
   observability: none: a rename adds no runtime behaviour
   layers:
     - wire:
-      - crates/boxes/src/wire/request.rs: WireSessionPatch, WirePendingPatch and WirePatchVerdict become WireSessionAttachment and the matching names, each with `#[serde(rename = "…")]` that keeps the old serialised name
+      - crates/boxes/src/wire/request.rs: WireSessionPatch, WirePendingPatch and WirePatchVerdict become WireSessionAttachment and the matching names, and the serialised names change with them, with no `rename` that keeps the old name and no alias
       - crates/boxes/src/wire/policy.rs: uses the new names
-      - crates/boxes/src/store.rs: the stored field is renamed in Rust and keeps its serialised name
-      test: just test-one wire_attachment_serialised_names_unchanged
+      - crates/boxes/src/store.rs: the stored field is renamed in Rust and written as `attachments`, and the reader accepts `patches` as an alias
+      test: just test-one wire_attachment_serialised_names
+      test: just test-one store_reads_old_patches_field
     - client-daemon:
       - crates/boxes/src/client/handler.rs: gate_pending_patches and classify_patch_file are renamed
       - crates/boxes/src/client/composer.rs: uses the new names
@@ -185,7 +180,7 @@ its own pull request, as the repository rule on renames requires.
       test: just test-one client_flow_attachments
   produces: none
   consumes: none
-  proof: The serialised form of a request, a verdict and a box record is the same as before the rename.
+  proof: A request, a verdict and a box record carry the name attachments on the wire and on disk, and a box record written before the change still shows its files.
   depends on:
     - blocked by T66
 
@@ -207,7 +202,7 @@ its own pull request, as the repository rule on renames requires.
       - crates/minimald/src/rpc.rs: uses the new names
       - crates/minimald/src/box_actor.rs: uses the new names
       - crates/minimald/src/box_actor/setup.rs: uses the new names, and the on-disk marker name stays
-      - crates/minimald-rpc/src/lib.rs: the RPC field is renamed in Rust and keeps its serialised name
+      - crates/minimald-rpc/src/lib.rs: the RPC field is renamed in Rust and in the serialised form
     - min:
       - crates/minimal/src/prompt.rs: the prompt types are renamed
       - crates/minimal/src/task.rs: uses the new names

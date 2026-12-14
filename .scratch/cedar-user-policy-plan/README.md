@@ -1,15 +1,15 @@
 # Cedar user policy: draft plan
 
 Draft plan for `docs/specs/32-spec-cedar-user-policy/32-spec-cedar-user-policy.md`
-(commit `c4db8789`). It is for 0.9. Nothing here is posted or created on GitHub.
+(spec as of commit `1bf2e5ca`). It is for 0.9. Nothing here is posted or created on GitHub.
 
 ## Files
 
 | file | what it holds |
 |---|---|
-| `plan-full.md` | The whole plan in the plan format. The plan check reports 0 findings. It is 71 KB, which is over GitHub's 65,536 character comment limit, so it cannot be posted whole. |
+| `plan-full.md` | The whole plan in the plan format. The plan check (plan skill 1.4.0) reports 0 findings. It has a `## Design` section with notes and 32 evidence entries for the requirements at T1 and T2. It is 117 KB, which is over GitHub's 65,536 character comment limit, so it cannot be posted whole. |
 | `part-0.md` | The rename of "patches" to "attachments", 11 tasks (T63 to T73) in three slices (R1 to R3). It comes before part A. It is outside `plan-full.md` and the plan check has not seen it, because it covers no requirement. |
-| `part-A.md` to `part-D.md` | The same tasks, grouped into four parts that each fit in one comment (15 to 23 KB). Each part lists what it waits on in other parts. |
+| `part-A.md` to `part-D.md` | The same tasks, grouped into four parts that each fit in one comment (24 to 46 KB, each with the design notes and the evidence entries of its own requirements). Each part lists what it waits on in other parts. |
 
 The task keys (`T1` to `T62`) are the same in the full plan and in the parts.
 When the spec is split, each part gets its own numbering from `T1`. The
@@ -48,5 +48,12 @@ and C.
 - **Estimates and sizes** are my guesses. The test numbers use the plan format's minimum for each test line.
 - **0.8 and 0.9.** Credential approval ships in 0.8 as the TOML `[credential-rules]` table. Spec 24 now
   describes the 0.9 result. A reader of spec 24 for 0.8 behaviour will find the wrong text.
-- **Part 0** renames only the box meaning of "patch". The package patch ledger, `PatchedBuild`, the 0.8 `[patches]` table and the wire names keep their names. Parts A to D still say "patch" until part 0 lands. `part-0.md` lists the names to change then.
+- **Part 0** renames only the box meaning of "patch". The package patch ledger, `PatchedBuild`, and the 0.8 `[patches]` table keep their names. The wire names change with the Rust names (decided), and the config keys `patches` and `patch` stay as aliases. Parts A to D still say "patch" until part 0 lands. `part-0.md` lists the names to change then.
 - **Spec 29 and spec 11** have documentation requirements in tasks T9 and T27. They edit those specs.
+
+## Updated for the plan skill 1.4.0
+
+- The survey block is the script's output again, and the sentinel carries the commit of the spec that was planned.
+- `## Design` is new. It holds the design notes and one evidence entry for each requirement at T1 or T2. The entries were drafted, not compiled, so check each statement before a harness is written.
+- The spec added UPOL-223 (the reference page), made UPOL-225 a T0 check and renamed the UPOL-234 check, so T53 and T60 carry the new test lines and T60 prices its tests at 260 lines.
+- Run the check with `plan-lint --spec docs/specs/32-spec-cedar-user-policy/32-spec-cedar-user-policy.md --repo gominimal/minimal --repo-root . .scratch/cedar-user-policy-plan/plan-full.md`.

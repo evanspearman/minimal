@@ -17,6 +17,95 @@
 - S6 — Prompts and trust: Answer a prompt permanently, trust a project, or see a ready-to-paste rule when no prompt is possible.
 - S7 — Loadouts: Trust a loadout, and create a box with no loadout and no built-in one.
 
+## Design
+
+- A new crate `crates/user-policy` holds the policy engine. `src/lib.rs` loads `user_policy.cedar` from the config directory and checks it against the embedded schema, and `minimal` calls it for every request.
+- The outcome mapping is one pure function in `crates/user-policy/src/outcome.rs`. It takes a summary of the Cedar answer, which is the decision, the matching rules and their `@effect` annotations, and returns Allowed, Ignored, Denied or Undecided. Nothing in it reads a file, a clock or global state, so a model checker can read the whole function.
+- Entities and the request context are built in `crates/user-policy/src/entities.rs`: Project entities with `path`, `sha256`, `upstream_url` and `upstream_commit`, and `context.box`. The content hash of a principal is `crates/user-policy/src/hash.rs`, a SHA-256 over a versioned header and the principal's files, with no git and no ignore file, and with a symlink hashed as its target text.
+- The rules writer, `crates/user-policy/src/rules.rs`, finds a rule that nearly matches an Undecided request except for its pin, and writes the rule that a permanent answer or a headless refusal prints. `crates/user-policy/src/convert.rs` turns allow, deny and ignore rules and globs into `permit` and `forbid` rules that match the schema.
+- `crates/minimal` asks and refuses. `crates/minimal/src/prompt.rs` is the one place a question is built and answered, and the headless refusal and the `--yes` answer pass through it. A command never decides a request itself.
+- A credential request has one effective outcome. `crates/minimal/src/credential_approval.rs` takes the user policy's outcome for an `accessBoxCredential` request, consults the organization's table in `crates/client-config/src/credential_rules.rs` as the architecture of record states, and returns the outcome that every later step reads: the question, the coexist requests and the mint.
+- A coexist request is decided after its request is Allowed, for each principal in the box, and a box item takes effect only when the request and every coexist request on it are Allowed.
+
+### Evidence
+
+#### UPOL-071
+  tool: proptest
+  items: upol_hook_runs_only_when_allowed
+  statement:
+    proptest! {
+        #[test]
+        fn upol_hook_runs_only_when_allowed(events in prop::collection::vec((any::<bool>(), any_outcome()), 0..8)) {
+            let occurs: Vec<bool> = events.iter().map(|e| e.0).collect();
+            let outcomes: Vec<Outcome> = events.iter().map(|e| e.1).collect();
+            let runs = hook_runs(&occurs, &outcomes);
+            for i in 0..events.len() {
+                prop_assert_eq!(runs[i], occurs[i] && outcomes[i] == Outcome::Allowed);
+            }
+        }
+    }
+  bound: proptest default 256 cases, hooks of up to 7 events
+  narrower: the spec's domain is every hook and a hook of 8 or more events is not generated. The hook process itself is left to the example tests
+  controls:
+    - hook_runs runs the hook for an event whose outcome is Undecided
+    - hook_runs runs the hook for an event whose outcome is Ignored
+  expected:
+    - upol_hook_runs_only_when_allowed: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-092
+  tool: proptest
+  items: upol_prompt_offers_no_wider_rule
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_prompt_offers_no_wider_rule(req in any_request(), other in differing_request(&req)) {
+            for rule in offered_rules(&req) {
+                prop_assert!(rule_matches(&rule, &req));
+                prop_assert!(!rule_matches(&rule, &other));
+            }
+        }
+    }
+  bound: proptest default 256 cases, the differing request changes the principal, the action or the resource of the first
+  narrower: the spec's domain is every request and every other request that differs, and the generator covers requests built from a bounded alphabet of names and paths, so a rule wider in a way that only an unlisted name shows is not reached
+  controls:
+    - offered_rules drops the resource condition from the rule it offers, so the rule matches every resource
+  expected:
+    - upol_prompt_offers_no_wider_rule: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-102
+  tool: proptest
+  items: upol_stale_trust_rule_replaced
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_stale_trust_rule_replaced((before, stale, after) in file_with_stale_trust_rule(), choice in any_trust_choice()) {
+            let text = format!("{before}{}{after}", stale.text);
+            let out = replace_stale_trust_rule(&text, &stale.principal, &choice).unwrap();
+            let new_rule = rule_at(&out, before.len()).unwrap();
+            prop_assert_eq!(new_rule.id, stale.id);
+            prop_assert!(out.starts_with(&before));
+            prop_assert!(out.ends_with(&after));
+        }
+    }
+  bound: proptest default 256 cases, file text built from a prefix and a suffix of up to 8 other rules, comments and blank lines around one stale rule
+  narrower: the statement covers a stale rule whose scope equals the chosen scope, the other-scope case and the no-stale-rule case that adds a rule are left to the example tests
+  controls:
+    - replace_stale_trust_rule rewrites the whole file through the parser and the printer, so comments and spacing outside the rule change
+    - replace_stale_trust_rule drops the @id of the stale rule and writes a fresh one
+  expected:
+    - upol_stale_trust_rule_replaced: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+
 ## Tasks
 
 ### T21 — Decide packages from other upstreams

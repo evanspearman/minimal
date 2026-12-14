@@ -1,13 +1,12 @@
-<!-- plan:v1 spec=docs/specs/32-spec-cedar-user-policy/32-spec-cedar-user-policy.md repo=gominimal/minimal epic=gominimal/inbox#1231 commit=c4db878956e482a1ccd25fdff69c9e779548bd9a -->
+<!-- plan:v1 spec=docs/specs/32-spec-cedar-user-policy/32-spec-cedar-user-policy.md repo=gominimal/minimal epic=gominimal/inbox#1231 commit=eb6401838491a5849adc4fe9207e2811cf14a617 -->
 ## Survey
 - repo: gominimal/minimal (origin)
 - one test: just test, just test-one, just test-archive, just test-installer
-- verify commands: just test-one, none, the release notes exist only when the release is cut, and no file in the tree holds them before then (gominimal/inbox#1231, none, the release notes exist only when the release is cut, and no file in the tree holds them before then, none, no test can see a future change to the hash computation today (gominimal/inbox#1231
+- verify commands: just test-one, none, the release notes exist only when the release is cut, and no file in the tree holds them before then (gominimal/inbox#1231, none, no test can see a future change to the hash computation today (gominimal/inbox#1231
 - missing crates: none
-- lanes: kani, proptest
+- lanes: kani, proptest, verus
 - gated: * (.github/CODEOWNERS)
-- frozen: ? (AGENTS.md:160), .github/workflows/ (AGENTS.md:245), .github/workflows/ (CONTRIBUTING.md:53), .github/ (CONTRIBUTING.md:55)
-- spikes dir: docs/spikes (6 findings)
+- frozen: ? (AGENTS.md:162), .github/workflows/ (AGENTS.md:240), .github/workflows/ (CONTRIBUTING.md:123), .github/ (CONTRIBUTING.md:125)
 - specs dir: docs/specs (33 documents)
 - diagnostics: diagnostics (crates/diagnostics), diag (crates/minimal/src/diag), 10-spec-diagnostics (docs/specs)
 - observability: tracing (opentelemetry, opentelemetry-otlp, opentelemetry-semantic-conventions, opentelemetry_sdk, tracing, tracing-opentelemetry), logs (tracing-appender, tracing-subscriber)
@@ -31,6 +30,907 @@ None.
 - S12 — Network and certificates: Open egress to a host, publish a port, share the host network or trust a CA certificate, and see each one decided.
 ## Spikes
 None.
+## Design
+- A new crate `crates/user-policy` holds the policy engine. `src/lib.rs` loads `user_policy.cedar` from the config directory and checks it against the embedded schema, and `minimal` calls it for every request.
+- The outcome mapping is one pure function in `crates/user-policy/src/outcome.rs`. It takes a summary of the Cedar answer, which is the decision, the matching rules and their `@effect` annotations, and returns Allowed, Ignored, Denied or Undecided. Nothing in it reads a file, a clock or global state, so a model checker can read the whole function.
+- Entities and the request context are built in `crates/user-policy/src/entities.rs`: Project entities with `path`, `sha256`, `upstream_url` and `upstream_commit`, and `context.box`. The content hash of a principal is `crates/user-policy/src/hash.rs`, a SHA-256 over a versioned header and the principal's files, with no git and no ignore file, and with a symlink hashed as its target text.
+- The rules writer, `crates/user-policy/src/rules.rs`, finds a rule that nearly matches an Undecided request except for its pin, and writes the rule that a permanent answer or a headless refusal prints. `crates/user-policy/src/convert.rs` turns allow, deny and ignore rules and globs into `permit` and `forbid` rules that match the schema.
+- `crates/minimal` asks and refuses. `crates/minimal/src/prompt.rs` is the one place a question is built and answered, and the headless refusal and the `--yes` answer pass through it. A command never decides a request itself.
+- A credential request has one effective outcome. `crates/minimal/src/credential_approval.rs` takes the user policy's outcome for an `accessBoxCredential` request, consults the organization's table in `crates/client-config/src/credential_rules.rs` as the architecture of record states, and returns the outcome that every later step reads: the question, the coexist requests and the mint.
+- A coexist request is decided after its request is Allowed, for each principal in the box, and a box item takes effect only when the request and every coexist request on it are Allowed.
+### Evidence
+#### UPOL-009
+  tool: kani
+  items: kani_outcome_mapping_is_total
+  statement:
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn kani_outcome_mapping_is_total() {
+        let s: ResponseSummary = kani::any();
+        kani::assume(s.matched_len <= 4);
+        let marks = &s.matched[..s.matched_len];
+        let o = outcome(&s);
+        if s.eval_error {
+            assert_eq!(o, Outcome::Denied);
+        } else if s.allow {
+            assert_eq!(o, Outcome::Allowed);
+        } else if marks.is_empty() {
+            assert_eq!(o, Outcome::Undecided);
+        } else if marks.iter().all(|m| *m == Mark::Ignore) {
+            assert_eq!(o, Outcome::Ignored);
+        } else if marks.iter().any(|m| *m == Mark::NoMark) {
+            assert_eq!(o, Outcome::Denied);
+        }
+    }
+  bound: at most 4 matched rules, each marked ignore, ask or no mark, with and without an evaluation error, unwind bound 5
+  narrower: none within the spec's stated bound. The spec's domain is every Cedar answer and an answer with more than 4 matched rules is not checked. The call into Cedar is not covered, only the mapping over the summary of its response
+  controls:
+    - outcome maps an Allow answer without an evaluation error to Undecided instead of Allowed
+  expected:
+    - kani_outcome_mapping_is_total: VERIFICATION SUCCESSFUL at unwind 5 within 600 seconds
+    - control 1: VERIFICATION FAILED on the assertion
+  assumptions: none
+  lane: kani
+#### UPOL-010
+  tool: kani
+  items: kani_outcome_mapping_is_total
+  statement:
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn kani_outcome_mapping_is_total() {
+        let s: ResponseSummary = kani::any();
+        kani::assume(s.matched_len <= 4);
+        let marks = &s.matched[..s.matched_len];
+        let o = outcome(&s);
+        if s.eval_error {
+            assert_eq!(o, Outcome::Denied);
+        } else if s.allow {
+            assert_eq!(o, Outcome::Allowed);
+        } else if marks.is_empty() {
+            assert_eq!(o, Outcome::Undecided);
+        } else if marks.iter().all(|m| *m == Mark::Ignore) {
+            assert_eq!(o, Outcome::Ignored);
+        } else if marks.iter().any(|m| *m == Mark::NoMark) {
+            assert_eq!(o, Outcome::Denied);
+        }
+    }
+  bound: at most 4 matched rules, each marked ignore, ask or no mark, with and without an evaluation error, unwind bound 5
+  narrower: none within the spec's stated bound. The spec's domain is every Cedar answer and an answer with more than 4 matched rules is not checked. The call into Cedar is not covered, only the mapping over the summary of its response
+  controls:
+    - outcome maps a Deny whose matched rules all carry the ignore mark to Denied instead of Ignored
+  expected:
+    - kani_outcome_mapping_is_total: VERIFICATION SUCCESSFUL at unwind 5 within 600 seconds
+    - control 1: VERIFICATION FAILED on the assertion
+  assumptions: none
+  lane: kani
+#### UPOL-011
+  tool: kani
+  items: kani_outcome_mapping_is_total
+  statement:
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn kani_outcome_mapping_is_total() {
+        let s: ResponseSummary = kani::any();
+        kani::assume(s.matched_len <= 4);
+        let marks = &s.matched[..s.matched_len];
+        let o = outcome(&s);
+        if s.eval_error {
+            assert_eq!(o, Outcome::Denied);
+        } else if s.allow {
+            assert_eq!(o, Outcome::Allowed);
+        } else if marks.is_empty() {
+            assert_eq!(o, Outcome::Undecided);
+        } else if marks.iter().all(|m| *m == Mark::Ignore) {
+            assert_eq!(o, Outcome::Ignored);
+        } else if marks.iter().any(|m| *m == Mark::NoMark) {
+            assert_eq!(o, Outcome::Denied);
+        }
+    }
+  bound: at most 4 matched rules, each marked ignore, ask or no mark, with and without an evaluation error, unwind bound 5
+  narrower: none within the spec's stated bound. The spec's domain is every Cedar answer and an answer with more than 4 matched rules is not checked. The call into Cedar is not covered, only the mapping over the summary of its response
+  controls:
+    - outcome maps a Deny to Ignored when any matched rule carries the ignore mark, even if another matched rule carries no mark
+  expected:
+    - kani_outcome_mapping_is_total: VERIFICATION SUCCESSFUL at unwind 5 within 600 seconds
+    - control 1: VERIFICATION FAILED on the assertion
+  assumptions: none
+  lane: kani
+#### UPOL-012
+  tool: kani
+  items: kani_outcome_mapping_is_total
+  statement:
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn kani_outcome_mapping_is_total() {
+        let s: ResponseSummary = kani::any();
+        kani::assume(s.matched_len <= 4);
+        let marks = &s.matched[..s.matched_len];
+        let o = outcome(&s);
+        if s.eval_error {
+            assert_eq!(o, Outcome::Denied);
+        } else if s.allow {
+            assert_eq!(o, Outcome::Allowed);
+        } else if marks.is_empty() {
+            assert_eq!(o, Outcome::Undecided);
+        } else if marks.iter().all(|m| *m == Mark::Ignore) {
+            assert_eq!(o, Outcome::Ignored);
+        } else if marks.iter().any(|m| *m == Mark::NoMark) {
+            assert_eq!(o, Outcome::Denied);
+        }
+    }
+  bound: at most 4 matched rules, each marked ignore, ask or no mark, with and without an evaluation error, unwind bound 5
+  narrower: none within the spec's stated bound. The spec's domain is every Cedar answer and an answer with more than 4 matched rules is not checked. The call into Cedar is not covered, only the mapping over the summary of its response
+  controls:
+    - outcome maps a Deny with no matched rule to Denied instead of Undecided
+  expected:
+    - kani_outcome_mapping_is_total: VERIFICATION SUCCESSFUL at unwind 5 within 600 seconds
+    - control 1: VERIFICATION FAILED on the assertion
+  assumptions: none
+  lane: kani
+#### UPOL-013
+  tool: kani
+  items: kani_outcome_mapping_is_total
+  statement:
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn kani_outcome_mapping_is_total() {
+        let s: ResponseSummary = kani::any();
+        kani::assume(s.matched_len <= 4);
+        let marks = &s.matched[..s.matched_len];
+        let o = outcome(&s);
+        if s.eval_error {
+            assert_eq!(o, Outcome::Denied);
+        } else if s.allow {
+            assert_eq!(o, Outcome::Allowed);
+        } else if marks.is_empty() {
+            assert_eq!(o, Outcome::Undecided);
+        } else if marks.iter().all(|m| *m == Mark::Ignore) {
+            assert_eq!(o, Outcome::Ignored);
+        } else if marks.iter().any(|m| *m == Mark::NoMark) {
+            assert_eq!(o, Outcome::Denied);
+        }
+    }
+  bound: at most 4 matched rules, each marked ignore, ask or no mark, with and without an evaluation error, unwind bound 5
+  narrower: none within the spec's stated bound. The spec's domain is every Cedar answer and an answer with more than 4 matched rules is not checked. The call into Cedar is not covered, only the mapping over the summary of its response
+  controls:
+    - outcome returns Allowed for an Allow answer even when a policy failed to evaluate
+  expected:
+    - kani_outcome_mapping_is_total: VERIFICATION SUCCESSFUL at unwind 5 within 600 seconds
+    - control 1: VERIFICATION FAILED on the assertion
+  assumptions: none
+  lane: kani
+#### UPOL-086
+  tool: proptest
+  items: upol_permanent_answer_appends_rule
+  statement:
+    proptest! {
+        #[test]
+        fn upol_permanent_answer_appends_rule(a in any_request(), b in any_request()) {
+            let rule = permanent_rule(&a, "2026-01-01", 1);
+            prop_assert!(rule_matches(&rule, &a));
+            if a != b {
+                prop_assert!(!rule_matches(&rule, &b));
+            }
+        }
+    }
+  bound: proptest default 256 cases, principal, action and resource strings of up to 32 characters
+  narrower: the spec's domain is every request and strings longer than 32 characters are not generated. The `@id` text, the file write and the prompt itself are left to the example tests
+  controls:
+    - permanent_rule leaves the resource unscoped so the rule matches every resource
+    - permanent_rule drops the action clause so the rule matches every action
+  expected:
+    - upol_permanent_answer_appends_rule: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-091
+  tool: proptest
+  items: upol_append_preserves_file
+  statement:
+    proptest! {
+        #[test]
+        fn upol_append_preserves_file(old in ".{0,1024}", rule in any_rule_text()) {
+            let new = append_rule(&old, &rule);
+            prop_assert!(new.as_bytes().starts_with(old.as_bytes()));
+        }
+    }
+  bound: proptest default 256 cases, file text of up to 1024 characters
+  narrower: the spec's domain is every file text and a text longer than 1024 characters is not generated. The write to disk, file locking and a failed write are left to the example tests
+  controls:
+    - append_rule trims trailing whitespace from the old text before it adds the rule
+    - append_rule rewrites carriage return line endings in the old text to line feeds
+  expected:
+    - upol_append_preserves_file: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-043
+  tool: proptest
+  items: upol_rules_not_expanded
+  statement:
+    proptest! {
+        #[test]
+        fn upol_rules_not_expanded(tail in "[a-z/]{0,16}", home in "/[a-z]{1,8}", name in "[A-Z]{1,6}", value in "/[a-z]{1,8}") {
+            let tilde_rule = format!("~/{tail}");
+            let var_rule = format!("${name}/{tail}");
+            let env = Env::with(&home, &name, &value);
+            prop_assert!(!path_matches(&tilde_rule, &format!("{home}/{tail}"), &env));
+            prop_assert!(!path_matches(&var_rule, &format!("{value}/{tail}"), &env));
+            prop_assert!(path_matches(&tilde_rule, &tilde_rule, &env));
+            prop_assert!(path_matches(&var_rule, &var_rule, &env));
+        }
+    }
+  bound: proptest default 256 cases, tails of up to 16 characters
+  narrower: the spec's domain is every rule and every absolute path. Rules that mix `~/` or `$NAME` with other pattern forms and the way Cedar loads the rule text are left to the example tests
+  controls:
+    - path_matches expands a leading `~/` to the home directory before it compares
+    - path_matches replaces `$NAME` with the value of the environment variable before it compares
+  expected:
+    - upol_rules_not_expanded: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-167
+  tool: proptest
+  items: upol_patch_copies_decided_file
+  statement:
+    proptest! {
+        #[test]
+        fn upol_patch_copies_decided_file(initial in file_model(), change in prop::collection::vec(any_change(), 0..4)) {
+            let mut fs = initial.clone();
+            let decided = decide_patch_file(&mut fs, PATCH_PATH);
+            for c in &change {
+                fs.apply(c);
+            }
+            let copied = copy_patch_file(&fs, &decided);
+            prop_assert!(decided.allowed_bytes().contains(&copied));
+        }
+    }
+  bound: proptest default 256 cases, up to 3 changes between the decision and the copy
+  narrower: the spec's domain is every sequence of changes and a sequence of more than 3 is not generated. The model changes file content, the link and its target one step at a time. A real concurrent write during the copy and the real file system are left to the example tests
+  controls:
+    - copy_patch_file opens the path again at copy time instead of using the decided file or its snapshot
+    - copy_patch_file follows the link again at copy time and copies the new target
+  expected:
+    - upol_patch_copies_decided_file: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-052
+  tool: proptest
+  items: upol_loadout_host_values_held
+  statement:
+    proptest! {
+        #[test]
+        fn upol_loadout_host_values_held(events in arrival_orders(), ok in prop::collection::vec(any_outcome(), 0..6)) {
+            let mut client = ClientHold::new();
+            for (i, e) in events.iter().enumerate() {
+                client.receive(e, &ok);
+                let released = client.sent_to_daemon();
+                let ready = client.daemon_named_every_package() && client.every_coexist_allowed();
+                if !ready {
+                    prop_assert!(released.is_empty(), "released early after event {i}");
+                }
+            }
+        }
+    }
+  bound: proptest default 256 cases, orders of up to 6 events and up to 5 coexist outcomes
+  narrower: the spec's domain is every order of arrival and an order of more than 6 events is not generated. The wire transport between client and daemon and the daemon's own package naming are left to the example tests. UPOL-054 limits what enters the box and is checked on its own
+  controls:
+    - ClientHold releases the host values as soon as the host files have arrived
+    - ClientHold releases the host values once the daemon has named the packages and ignores the coexist outcomes
+  expected:
+    - upol_loadout_host_values_held: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-155
+  tool: proptest
+  items: upol_patch_file_needs_read_and_write
+  statement:
+    proptest! {
+        #[test]
+        fn upol_patch_file_needs_read_and_write(
+            read in any_outcome(), second_read in any_outcome(), write in any_outcome(),
+            coexist in prop::collection::vec(any_outcome(), 0..8), symlink in any::<bool>(),
+        ) {
+            let reqs = PatchOutcomes { read, second_read: symlink.then_some(second_read), write, coexist: coexist.clone() };
+            let all = [read, write].iter().chain(coexist.iter()).chain(symlink.then_some(&second_read)).all(|o| *o == Outcome::Allowed);
+            let any_denied = [read, write].iter().chain(coexist.iter()).chain(symlink.then_some(&second_read)).any(|o| *o == Outcome::Denied);
+            prop_assert_eq!(patch_file_enters(&reqs), all);
+            prop_assert_eq!(patch_activation_fails(&reqs), any_denied);
+        }
+    }
+  bound: proptest default 256 cases, up to 7 coexist requests per file
+  narrower: the spec's domain is every set of outcomes and more than 7 coexist requests are not generated. The copy into the box and the printed error are left to the example tests
+  controls:
+    - patch_file_enters ignores the writeBoxFile outcome
+    - patch_file_enters checks only the first readHostFile request of a symlink
+  expected:
+    - upol_patch_file_needs_read_and_write: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-170
+  tool: proptest
+  items: upol_staged_files_match_gated_hash
+  statement:
+    proptest! {
+        #[test]
+        fn upol_staged_files_match_gated_hash(initial in file_model(), change in prop::collection::vec(any_change(), 0..4), fail_read in any::<bool>()) {
+            let mut fs = initial.clone();
+            let snapshot = take_snapshot(&mut fs, PRINCIPAL_FILE, fail_read);
+            match &snapshot {
+                Err(_) => prop_assert!(stage_files(&fs, &snapshot).is_err()),
+                Ok(snap) => {
+                    let gated = content_hash(&snap.bytes);
+                    for c in &change {
+                        fs.apply(c);
+                    }
+                    let staged = stage_files(&fs, &Ok(snap.clone())).unwrap();
+                    prop_assert_eq!(content_hash(&staged), gated);
+                    prop_assert_eq!(staged, snap.bytes);
+                }
+            }
+        }
+    }
+  bound: proptest default 256 cases, up to 3 changes between the gate and the use
+  narrower: the spec's domain is every change to the files and a sequence of more than 3 is not generated. The model has one read per file. A real concurrent write while the read is in progress and the upload transport are left to the example tests
+  controls:
+    - stage_files hashes the file and then reads it again for the bytes it stages
+    - stage_files stages the bytes of a second read after the gate when the snapshot is taken
+  expected:
+    - upol_staged_files_match_gated_hash: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-053
+  tool: proptest
+  items: upol_coexist_requests_for_every_principal
+  statement:
+    proptest! {
+        #[test]
+        fn upol_coexist_requests_for_every_principal(b in any_box(), outcomes in any_item_outcomes()) {
+            let reqs = coexist_requests(&b, &outcomes);
+            for item in outcomes.allowed_items() {
+                for p in b.principals() {
+                    let n = reqs.iter().filter(|r| r.item == item && r.principal == p).count();
+                    prop_assert_eq!(n, 1);
+                }
+            }
+        }
+    }
+  bound: proptest default 256 cases, boxes of up to 4 loadouts, 4 non-default upstream packages and 6 items
+  narrower: the spec's domain is every box and a box above those sizes is not generated. The principals come from the box description given to the function, so how the daemon reads that description is left to the example tests
+  controls:
+    - coexist_requests skips each package from a non-default upstream
+    - coexist_requests asks for the project principal only
+  expected:
+    - upol_coexist_requests_for_every_principal: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-054
+  tool: proptest
+  items: upol_coexist_all_allowed
+  statement:
+    proptest! {
+        #[test]
+        fn upol_coexist_all_allowed(outcomes in prop::collection::vec(any_outcome(), 0..64)) {
+            let all = outcomes.iter().all(|o| *o == Outcome::Allowed);
+            let any_denied = outcomes.iter().any(|o| *o == Outcome::Denied);
+            prop_assert_eq!(item_enters(&outcomes), all);
+            prop_assert_eq!(activation_fails(&outcomes), any_denied);
+        }
+    }
+  bound: proptest default 256 cases, lists of up to 63 outcomes
+  narrower: the spec's domain is a list of any length and a list of 64 or more is not generated. The copy of the item into the box is left to the example tests
+  controls:
+    - item_enters returns true when any one outcome is Allowed
+    - item_enters looks at the first outcome of the list only
+  expected:
+    - upol_coexist_all_allowed: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-055
+  tool: proptest
+  items: upol_coexist_denied_fails
+  statement:
+    proptest! {
+        #[test]
+        fn upol_coexist_denied_fails(outcomes in prop::collection::vec(any_outcome(), 0..64)) {
+            let all = outcomes.iter().all(|o| *o == Outcome::Allowed);
+            let any_denied = outcomes.iter().any(|o| *o == Outcome::Denied);
+            prop_assert_eq!(item_enters(&outcomes), all);
+            prop_assert_eq!(activation_fails(&outcomes), any_denied);
+        }
+    }
+  bound: proptest default 256 cases, lists of up to 63 outcomes
+  narrower: the spec's domain is a list of any length and a list of 64 or more is not generated. The exit code 5 and the content of the error, which names the box did not start, the asker, the item and the `@id` or position of the rule, are left to the example tests and are not covered by this statement
+  controls:
+    - activation_fails returns true only when the last outcome of the list is Denied
+    - activation_fails returns false when the list holds more than one Denied outcome
+  expected:
+    - upol_coexist_denied_fails: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-071
+  tool: proptest
+  items: upol_hook_runs_only_when_allowed
+  statement:
+    proptest! {
+        #[test]
+        fn upol_hook_runs_only_when_allowed(events in prop::collection::vec((any::<bool>(), any_outcome()), 0..8)) {
+            let occurs: Vec<bool> = events.iter().map(|e| e.0).collect();
+            let outcomes: Vec<Outcome> = events.iter().map(|e| e.1).collect();
+            let runs = hook_runs(&occurs, &outcomes);
+            for i in 0..events.len() {
+                prop_assert_eq!(runs[i], occurs[i] && outcomes[i] == Outcome::Allowed);
+            }
+        }
+    }
+  bound: proptest default 256 cases, hooks of up to 7 events
+  narrower: the spec's domain is every hook and a hook of 8 or more events is not generated. The hook process itself is left to the example tests
+  controls:
+    - hook_runs runs the hook for an event whose outcome is Undecided
+    - hook_runs runs the hook for an event whose outcome is Ignored
+  expected:
+    - upol_hook_runs_only_when_allowed: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-092
+  tool: proptest
+  items: upol_prompt_offers_no_wider_rule
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_prompt_offers_no_wider_rule(req in any_request(), other in differing_request(&req)) {
+            for rule in offered_rules(&req) {
+                prop_assert!(rule_matches(&rule, &req));
+                prop_assert!(!rule_matches(&rule, &other));
+            }
+        }
+    }
+  bound: proptest default 256 cases, the differing request changes the principal, the action or the resource of the first
+  narrower: the spec's domain is every request and every other request that differs, and the generator covers requests built from a bounded alphabet of names and paths, so a rule wider in a way that only an unlisted name shows is not reached
+  controls:
+    - offered_rules drops the resource condition from the rule it offers, so the rule matches every resource
+  expected:
+    - upol_prompt_offers_no_wider_rule: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-102
+  tool: proptest
+  items: upol_stale_trust_rule_replaced
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_stale_trust_rule_replaced((before, stale, after) in file_with_stale_trust_rule(), choice in any_trust_choice()) {
+            let text = format!("{before}{}{after}", stale.text);
+            let out = replace_stale_trust_rule(&text, &stale.principal, &choice).unwrap();
+            let new_rule = rule_at(&out, before.len()).unwrap();
+            prop_assert_eq!(new_rule.id, stale.id);
+            prop_assert!(out.starts_with(&before));
+            prop_assert!(out.ends_with(&after));
+        }
+    }
+  bound: proptest default 256 cases, file text built from a prefix and a suffix of up to 8 other rules, comments and blank lines around one stale rule
+  narrower: the statement covers a stale rule whose scope equals the chosen scope, the other-scope case and the no-stale-rule case that adds a rule are left to the example tests
+  controls:
+    - replace_stale_trust_rule rewrites the whole file through the parser and the printer, so comments and spacing outside the rule change
+    - replace_stale_trust_rule drops the @id of the stale rule and writes a fresh one
+  expected:
+    - upol_stale_trust_rule_replaced: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-174
+  tool: kani
+  items: kani_session_verdict_fails_closed
+  statement:
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn kani_session_verdict_fails_closed() {
+        let declared: BoundedVec<DeclaredItem, 3> = kani::any();
+        let verdict: Option<BoundedVec<VerdictEntry, 3>> = kani::any();
+        match check_session_verdict(&declared, verdict.as_ref()) {
+            Ok(applied) => {
+                let v = verdict.as_ref().unwrap();
+                for d in declared.iter() {
+                    let e = v.iter().find(|e| e.item == *d).unwrap();
+                    assert!(e.kind == d.kind());
+                    assert!(e.outcome != Outcome::Denied);
+                    if let DeclaredItem::Package(p) = d {
+                        assert!(e.locked_commit == Some(p.locked_commit.clone()));
+                    }
+                    assert_eq!(applied.contains(d), e.outcome == Outcome::Allowed);
+                }
+            }
+            Err(_) => {}
+        }
+        if verdict.is_none() {
+            assert!(check_session_verdict(&declared, None).is_err());
+        }
+    }
+  bound: up to 3 declared items and 3 verdict entries, unwind bound 4
+  narrower: the spec's domain is any number of declared items, and a set of more than 3 items or entries is not checked. The refusal of the real activation and the error text are left to the example tests
+  controls:
+    - check_session_verdict compares a package by id alone and ignores the locked_commit
+    - check_session_verdict applies a declared item that has no verdict entry
+  expected:
+    - kani_session_verdict_fails_closed: VERIFICATION SUCCESSFUL at unwind 4 within 600 seconds
+    - control 1: VERIFICATION FAILED on the assertion
+    - control 2: VERIFICATION FAILED on the assertion
+  assumptions:
+    - the daemon calls check_session_verdict before it applies any item
+  lane: kani
+#### UPOL-134
+  tool: proptest
+  items: upol_task_variable_coexist
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_task_variable_coexist(coexist in prop::collection::vec(any_outcome(), 0..64)) {
+            let enters = value_enters_task(Outcome::Allowed, &coexist);
+            prop_assert_eq!(enters, coexist.iter().all(|o| *o == Outcome::Allowed));
+        }
+    }
+  bound: proptest default 256 cases, outcome lists of 0 to 63 entries
+  narrower: lists of 64 or more outcomes are not generated. The act of putting the value into the task is left to the example tests
+  controls:
+    - value_enters_task looks only at the first coexist outcome
+  expected:
+    - upol_task_variable_coexist: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-163
+  tool: proptest
+  items: upol_task_patch_dir_only_allowed_files
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_task_patch_dir_only_allowed_files(initial in file_set(), allowed in subset_of(&initial), changes in prop::collection::vec(any_dir_change(), 0..8)) {
+            let mut dir = DirModel::from(initial);
+            for c in &changes { dir.apply(c); }
+            for f in readable_files(&dir, &allowed) {
+                prop_assert!(allowed.contains(&f));
+            }
+        }
+    }
+  bound: proptest default 256 cases, up to 8 files at the decision and up to 7 later changes that add, replace or link a file
+  narrower: the statement covers the pure model of the readable set, the real mount and the kernel behaviour for a link are left to the example tests
+  controls:
+    - readable_files returns every file that is in the directory at read time and does not intersect with the allowed set
+  expected:
+    - upol_task_patch_dir_only_allowed_files: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-173
+  tool: proptest
+  items: upol_task_patch_rw_dir_new_file_gated
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_task_patch_rw_dir_new_file_gated(path in rel_path(), host in any_outcome(), boxed in any_outcome(), swap in prop::option::of(any_entry_swap(&path))) {
+            let decision = WriteDecision { path: path.clone(), host, boxed };
+            let entries = entries_at_write(&path, swap.as_ref());
+            match write_target(&decision, &path, &entries) {
+                Ok(target) => {
+                    prop_assert_eq!(target, path.clone());
+                    prop_assert!(host == Outcome::Allowed && boxed == Outcome::Allowed);
+                    prop_assert!(entries.iter().all(|e| e.is_directory_named_by(&decision)));
+                }
+                Err(_) => {}
+            }
+            if host != Outcome::Allowed || boxed != Outcome::Allowed || swap.is_some() {
+                prop_assert!(write_target(&decision, &path, &entries).is_err());
+            }
+        }
+    }
+  bound: proptest default 256 cases, relative paths of 1 to 6 components, one entry swapped for a symlink or another directory
+  narrower: the statement covers the pure decision on the path and its entries, the request to min, the hold of the write while min answers, the refusal when min does not answer and the openat resolution without following a symlink are left to the example tests
+  controls:
+    - write_target does not check the last directory entry on the path, so a symlink there is followed
+    - write_target accepts the write when only the writeHostFile outcome is Allowed
+  expected:
+    - upol_task_patch_rw_dir_new_file_gated: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-177
+  tool: proptest
+  items: upol_task_patch_rw_dir_only_allowed_reads
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_task_patch_rw_dir_only_allowed_reads(initial in file_set(), read_allowed in subset_of(&initial), created in file_set(), changes in prop::collection::vec(any_dir_change(), 0..8)) {
+            let mut dir = DirModel::from(initial);
+            for c in &changes { dir.apply(c); }
+            for f in readable_files_rw(&dir, &read_allowed, &created) {
+                prop_assert!(read_allowed.contains(&f) || created.contains(&f));
+            }
+        }
+    }
+  bound: proptest default 256 cases, up to 8 files at the decision, up to 8 files the task created and up to 7 later changes
+  narrower: the statement covers the pure model of the readable set, the real mount and the kernel behaviour for a link are left to the example tests
+  controls:
+    - readable_files_rw returns every file in the directory at read time and does not intersect with the allowed and created sets
+  expected:
+    - upol_task_patch_rw_dir_only_allowed_reads: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-179
+  tool: proptest
+  items: upol_task_file_key_bound_to_verdict_path
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_task_file_key_bound_to_verdict_path(verdict in any_file_verdict(), opened in any_opened_file(&verdict)) {
+            match bind_file_key(&verdict, &opened) {
+                Ok(mount) => {
+                    prop_assert_eq!(mount.canonical, verdict.canonical.clone());
+                    prop_assert_eq!((mount.dev, mount.ino), (verdict.dev, verdict.ino));
+                    prop_assert!(mount.from_opened_handle);
+                }
+                Err(_) => {
+                    prop_assert!(opened.canonical != verdict.canonical || (opened.dev, opened.ino) != (verdict.dev, verdict.ino));
+                }
+            }
+        }
+    }
+  bound: proptest default 256 cases, the opened file equals the verdict in each of the three fields or differs in one or more of them
+  narrower: the statement covers the pure comparison of the opened file with the verdict, the open without following a symlink and the race against a change on the path are left to the example tests
+  controls:
+    - bind_file_key compares the inode and ignores the device
+    - bind_file_key mounts the path again instead of the file it opened
+  expected:
+    - upol_task_file_key_bound_to_verdict_path: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-142
+  tool: kani
+  items: kani_task_patch_verdict_fails_closed
+  statement:
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn kani_task_patch_verdict_fails_closed() {
+        let declared: BoundedVec<DeclaredKey, 3> = kani::any();
+        let verdict: Option<BoundedVec<KeyVerdict, 3>> = kani::any();
+        if let Ok(mounts) = check_task_patch_verdict(&declared, verdict.as_ref()) {
+            let v = verdict.as_ref().unwrap();
+            for m in mounts.iter() {
+                let d = declared.iter().find(|d| d.name == m.name).unwrap();
+                let e = v.iter().find(|e| e.name == m.name).unwrap();
+                assert!(e.allowed);
+                assert!(e.kind == d.kind && e.mode == d.mode);
+            }
+        }
+    }
+  bound: up to 3 declared keys and 3 verdict entries with every kind and mode, unwind bound 4
+  narrower: the spec's domain is any number of keys, and a set of more than 3 keys or entries is not checked. The mount itself is left to the example tests
+  controls:
+    - check_task_patch_verdict mounts a key whose verdict entry is not allowed
+  expected:
+    - kani_task_patch_verdict_fails_closed: VERIFICATION SUCCESSFUL at unwind 4 within 600 seconds
+    - control 1: VERIFICATION FAILED on the assertion
+  assumptions:
+    - the daemon mounts only the keys that check_task_patch_verdict returns
+  lane: kani
+#### UPOL-143
+  tool: kani
+  items: kani_task_patch_verdict_fails_closed
+  statement:
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn kani_task_patch_verdict_fails_closed() {
+        let declared: BoundedVec<DeclaredKey, 3> = kani::any();
+        let verdict: Option<BoundedVec<KeyVerdict, 3>> = kani::any();
+        let result = check_task_patch_verdict(&declared, verdict.as_ref());
+        if !declared.is_empty() {
+            match &verdict {
+                None => assert!(result.is_err()),
+                Some(v) => {
+                    for d in declared.iter() {
+                        let ok = v.iter().any(|e| e.name == d.name && e.kind == d.kind && e.mode == d.mode);
+                        if !ok {
+                            assert!(result.is_err());
+                        }
+                    }
+                }
+            }
+        }
+    }
+  bound: up to 3 declared keys and 3 verdict entries with every kind and mode, unwind bound 4
+  narrower: the spec's domain is any number of keys, and a set of more than 3 keys or entries is not checked. The refusal of the real task and its error text are left to the example tests
+  controls:
+    - check_task_patch_verdict skips a declared key that has no verdict entry instead of refusing
+    - check_task_patch_verdict compares the kind of a key and ignores its mode
+  expected:
+    - kani_task_patch_verdict_fails_closed: VERIFICATION SUCCESSFUL at unwind 4 within 600 seconds
+    - control 1: VERIFICATION FAILED on the assertion
+    - control 2: VERIFICATION FAILED on the assertion
+  assumptions: none
+  lane: kani
+#### UPOL-120
+  tool: proptest
+  items: upol_convert_glob_to_like
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_convert_glob_to_like(glob in convertible_glob(), path in absolute_path(), home in home_dir()) {
+            let like = convert_glob(&glob, &home).unwrap();
+            let expanded = expand_tilde(&glob, &home);
+            let by_glob = globset::Glob::new(&expanded).unwrap().compile_matcher().is_match(&path);
+            prop_assert_eq!(by_glob, cedar_like_matches(&like.pattern, &path));
+        }
+    }
+  bound: proptest default 256 cases, globs from the convertible set with up to 6 segments and paths of up to 6 components over a small alphabet that includes the glob metacharacters
+  narrower: a glob outside the convertible set is not generated, and the choice of resource.path or resource.name and the refusal text for an unconvertible glob are left to the example tests
+  controls:
+    - convert_glob turns a question mark into a literal question mark in the like pattern
+    - convert_glob expands ~/ to a fixed directory and not to the home directory it is given
+  expected:
+    - upol_convert_glob_to_like: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-125
+  tool: proptest
+  items: upol_convert_hooks_root_glob
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_convert_hooks_root_glob(glob in convertible_glob(), path in absolute_path(), home in home_dir()) {
+            let rule = convert_hooks_root_glob(&glob, &home).unwrap();
+            prop_assert_eq!(rule.principal_type.as_str(), "Project");
+            let expanded = expand_tilde(&glob, &home);
+            let by_glob = globset::Glob::new(&expanded).unwrap().compile_matcher().is_match(&path);
+            prop_assert_eq!(by_glob, cedar_like_matches(&rule.principal_path_pattern, &path));
+        }
+    }
+  bound: proptest default 256 cases, globs from the convertible set with up to 6 segments and paths of up to 6 components over a small alphabet that includes the glob metacharacters
+  narrower: a glob outside the convertible set is not generated, and the rest of the converted hooks rule is left to the example tests
+  controls:
+    - convert_hooks_root_glob writes the principal as Loadout and not as Project
+    - convert_hooks_root_glob turns a star into a pattern that stops at a slash
+  expected:
+    - upol_convert_hooks_root_glob: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-183
+  tool: kani
+  items: kani_outcome_mapping_is_total
+  statement:
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn kani_outcome_mapping_is_total() {
+        let s: ResponseSummary = kani::any();
+        kani::assume(s.matched.len() <= 4);
+        kani::assume(s.decision == CedarDecision::Deny);
+        kani::assume(!s.has_evaluation_error);
+        kani::assume(s.matched.iter().any(|m| *m == Mark::Ask));
+        kani::assume(s.matched.iter().all(|m| *m != Mark::None));
+        assert_eq!(map_outcome(&s), Outcome::Undecided);
+    }
+  bound: up to 4 matched rules, each with the ignore mark, the ask mark or no mark, with and without an evaluation error, unwind bound 5
+  narrower: the spec's domain is any number of matched rules, and a response with more than 4 is not checked. The call into Cedar and the reading of the annotations are left to the example tests
+  controls:
+    - map_outcome returns Ignored when any matched rule carries the ignore mark, whatever else is matched
+  expected:
+    - kani_outcome_mapping_is_total: VERIFICATION SUCCESSFUL at unwind 5 within 600 seconds
+    - control 1: VERIFICATION FAILED on the assertion
+  assumptions:
+    - the summary holds one mark for each matched forbid rule, built from the Cedar response
+  lane: kani
+#### UPOL-227
+  tool: proptest
+  items: upol_credential_minted_only_when_allowed
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_credential_minted_only_when_allowed(request in any_outcome(), coexist in prop::collection::vec(any_outcome(), 0..64)) {
+            let mints = may_mint_member(request, &coexist);
+            let all_allowed = request == Outcome::Allowed && coexist.iter().all(|o| *o == Outcome::Allowed);
+            prop_assert_eq!(mints, all_allowed);
+        }
+    }
+  bound: proptest default 256 cases, coexist lists of 0 to 63 outcomes
+  narrower: lists of 64 or more outcomes are not generated. The minting of the sealed member and the sending of the store reference are left to the example tests
+  controls:
+    - may_mint_member ignores the coexist outcomes and reads the request outcome alone
+  expected:
+    - upol_credential_minted_only_when_allowed: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-195
+  tool: proptest
+  items: upol_network_credential_coexist_requests_for_every_principal
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_network_credential_coexist_requests_for_every_principal(b in any_box(), items in prop::collection::vec(any_item_with_outcome(), 0..16)) {
+            let reqs = coexist_requests(&b, &items);
+            for item in items.iter().filter(|i| i.outcome == Outcome::Allowed) {
+                for p in b.principals() {
+                    let n = reqs.iter().filter(|r| r.item == item.id && r.principal == p && r.action == coexist_action(item.kind)).count();
+                    prop_assert_eq!(n, 1);
+                }
+            }
+        }
+    }
+  bound: proptest default 256 cases, boxes with a project, up to 4 loadouts and up to 4 packages from a non-default upstream, and up to 15 items of the five kinds
+  narrower: boxes with more than 4 loadouts or packages and lists of 16 or more items are not generated. The decision of each coexist request is left to the example tests
+  controls:
+    - coexist_requests leaves out the last loadout of the box
+  expected:
+    - upol_network_credential_coexist_requests_for_every_principal: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
+#### UPOL-196
+  tool: proptest
+  items: upol_network_credential_needs_request_and_coexist
+  statement:
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn upol_network_credential_needs_request_and_coexist(request in any_outcome(), coexist in prop::collection::vec(any_outcome(), 0..64)) {
+            let all_allowed = request == Outcome::Allowed && coexist.iter().all(|o| *o == Outcome::Allowed);
+            prop_assert_eq!(item_takes_effect(request, &coexist), all_allowed);
+            let any_denied = request == Outcome::Denied || coexist.iter().any(|o| *o == Outcome::Denied);
+            if any_denied {
+                prop_assert!(activation_result(request, &coexist).is_err());
+            }
+        }
+    }
+  bound: proptest default 256 cases, coexist lists of 0 to 63 outcomes
+  narrower: lists of 64 or more outcomes are not generated. The effect of the item in a running box and the use of the effective outcome of UPOL-234 for a credential are left to the example tests
+  controls:
+    - item_takes_effect ignores the coexist outcomes and reads the request outcome alone
+    - activation_result succeeds when a coexist outcome is Denied and the request outcome is Allowed
+  expected:
+    - upol_network_credential_needs_request_and_coexist: ok after 256 cases, seed fixed in the test
+    - control 1: fails with a shrunk counterexample
+    - control 2: fails with a shrunk counterexample
+  assumptions: none
+  lane: proptest
 ## Tasks
 ### T1 — Read and check user_policy.cedar
   slice: S0
@@ -1359,7 +2259,7 @@ None.
       - crates/minimal/src/prompt.rs: says which project and which credential, and what an approval lets the code do; offers no permanent allow under an organization ask
       test: just test-one upol_yes_flag_does_not_answer_credential_prompt
       test: just test-one upol_credential_prompt_states_project_credential_and_effect
-      test: just test-one upol_undecided_credential_consults_organization_table
+      test: just test-one upol_credential_effective_outcome_consults_organization_table
       test: just test-one upol_organization_ask_prompt_choices
   produces: none
   consumes: none
@@ -1521,9 +2421,9 @@ None.
 ### T60 — Give a task box the same requests and describe the change
   slice: S12
   kind: task
-  covers: UPOL-193, UPOL-222, UPOL-225
+  covers: UPOL-193, UPOL-222, UPOL-223, UPOL-225
   size: M
-  est: 200 code, 140 tests
+  est: 200 code, 260 tests
   executor: agent
   difficulty: routine
   model: standard
@@ -1536,6 +2436,8 @@ None.
       - docs/reference/user-policy.md: describes the new actions, resources and the ask annotation
       test: just test-one upol_task_box_gets_same_network_and_credential_requests
       test: just test-one upol_default_policy_network_credential_examples
+      test: just test-one upol_reference_describes_network_credential_actions
+      test: just test-one upol_release_notes_state_network_approvals
   produces: none
   consumes: none
   proof: A task that opens egress to a host is asked the same question as a session box.
