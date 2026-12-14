@@ -24,7 +24,7 @@ None.
 - S6 — Prompts and trust: Answer a prompt permanently, trust a project, or see a ready-to-paste rule when no prompt is possible.
 - S7 — Loadouts: Trust a loadout, and create a box with no loadout and no built-in one.
 - S8 — See what the policy ignored: Run min box show and see each item the policy ignored, with the rule that decided it.
-- S9 — Tasks: Run min task run and see the same decisions, prompts and refusals as a session box.
+- S9 — One start path and mounted host paths: Run min task run with a patch that mounts a host path, and see the same decisions, prompts and refusals as any other box.
 - S10 — Convert and default policy: Run min policy convert on a TOML policy and get a Cedar file, and see a default policy on a new install.
 - S11 — Ask rules and credentials: Write an ask rule to keep a question, and approve a credential for one project.
 - S12 — Network and certificates: Open egress to a host, publish a port, share the host network or trust a CA certificate, and see each one decided.
@@ -544,19 +544,20 @@ None.
   lane: proptest
 #### UPOL-174
   tool: kani
-  items: kani_session_verdict_fails_closed
+  items: kani_box_verdict_fails_closed
   statement:
     #[kani::proof]
     #[kani::unwind(4)]
-    fn kani_session_verdict_fails_closed() {
+    fn kani_box_verdict_fails_closed() {
         let declared: BoundedVec<DeclaredItem, 3> = kani::any();
         let verdict: Option<BoundedVec<VerdictEntry, 3>> = kani::any();
-        match check_session_verdict(&declared, verdict.as_ref()) {
+        match check_box_verdict(&declared, verdict.as_ref()) {
             Ok(applied) => {
                 let v = verdict.as_ref().unwrap();
                 for d in declared.iter() {
                     let e = v.iter().find(|e| e.item == *d).unwrap();
                     assert!(e.kind == d.kind());
+                    assert!(e.mode == d.mode());
                     assert!(e.outcome != Outcome::Denied);
                     if let DeclaredItem::Package(p) = d {
                         assert!(e.locked_commit == Some(p.locked_commit.clone()));
@@ -567,50 +568,31 @@ None.
             Err(_) => {}
         }
         if verdict.is_none() {
-            assert!(check_session_verdict(&declared, None).is_err());
+            assert!(check_box_verdict(&declared, None).is_err());
         }
     }
-  bound: up to 3 declared items and 3 verdict entries, unwind bound 4
+  bound: up to 3 declared items and 3 verdict entries, each of any kind and mount mode, unwind bound 4
   narrower: the spec's domain is any number of declared items, and a set of more than 3 items or entries is not checked. The refusal of the real activation and the error text are left to the example tests
   controls:
-    - check_session_verdict compares a package by id alone and ignores the locked_commit
-    - check_session_verdict applies a declared item that has no verdict entry
+    - check_box_verdict compares a package by id alone and ignores the locked_commit
+    - check_box_verdict applies a declared item that has no verdict entry
+    - check_box_verdict compares the kind of a mounted path and ignores its mode
   expected:
-    - kani_session_verdict_fails_closed: VERIFICATION SUCCESSFUL at unwind 4 within 600 seconds
+    - kani_box_verdict_fails_closed: VERIFICATION SUCCESSFUL at unwind 4 within 600 seconds
     - control 1: VERIFICATION FAILED on the assertion
     - control 2: VERIFICATION FAILED on the assertion
+    - control 3: VERIFICATION FAILED on the assertion
   assumptions:
-    - the daemon calls check_session_verdict before it applies any item
+    - the daemon calls check_box_verdict before it applies any item
   lane: kani
-#### UPOL-134
-  tool: proptest
-  items: upol_task_variable_coexist
-  statement:
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(256))]
-        #[test]
-        fn upol_task_variable_coexist(coexist in prop::collection::vec(any_outcome(), 0..64)) {
-            let enters = value_enters_task(Outcome::Allowed, &coexist);
-            prop_assert_eq!(enters, coexist.iter().all(|o| *o == Outcome::Allowed));
-        }
-    }
-  bound: proptest default 256 cases, outcome lists of 0 to 63 entries
-  narrower: lists of 64 or more outcomes are not generated. The act of putting the value into the task is left to the example tests
-  controls:
-    - value_enters_task looks only at the first coexist outcome
-  expected:
-    - upol_task_variable_coexist: ok after 256 cases, seed fixed in the test
-    - control 1: fails with a shrunk counterexample
-  assumptions: none
-  lane: proptest
 #### UPOL-163
   tool: proptest
-  items: upol_task_patch_dir_only_allowed_files
+  items: upol_mounted_patch_dir_only_allowed_files
   statement:
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
         #[test]
-        fn upol_task_patch_dir_only_allowed_files(initial in file_set(), allowed in subset_of(&initial), changes in prop::collection::vec(any_dir_change(), 0..8)) {
+        fn upol_mounted_patch_dir_only_allowed_files(initial in file_set(), allowed in subset_of(&initial), changes in prop::collection::vec(any_dir_change(), 0..8)) {
             let mut dir = DirModel::from(initial);
             for c in &changes { dir.apply(c); }
             for f in readable_files(&dir, &allowed) {
@@ -623,18 +605,18 @@ None.
   controls:
     - readable_files returns every file that is in the directory at read time and does not intersect with the allowed set
   expected:
-    - upol_task_patch_dir_only_allowed_files: ok after 256 cases, seed fixed in the test
+    - upol_mounted_patch_dir_only_allowed_files: ok after 256 cases, seed fixed in the test
     - control 1: fails with a shrunk counterexample
   assumptions: none
   lane: proptest
 #### UPOL-173
   tool: proptest
-  items: upol_task_patch_rw_dir_new_file_gated
+  items: upol_mounted_patch_rw_dir_new_file_gated
   statement:
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
         #[test]
-        fn upol_task_patch_rw_dir_new_file_gated(path in rel_path(), host in any_outcome(), boxed in any_outcome(), swap in prop::option::of(any_entry_swap(&path))) {
+        fn upol_mounted_patch_rw_dir_new_file_gated(path in rel_path(), host in any_outcome(), boxed in any_outcome(), swap in prop::option::of(any_entry_swap(&path))) {
             let decision = WriteDecision { path: path.clone(), host, boxed };
             let entries = entries_at_write(&path, swap.as_ref());
             match write_target(&decision, &path, &entries) {
@@ -656,19 +638,19 @@ None.
     - write_target does not check the last directory entry on the path, so a symlink there is followed
     - write_target accepts the write when only the writeHostFile outcome is Allowed
   expected:
-    - upol_task_patch_rw_dir_new_file_gated: ok after 256 cases, seed fixed in the test
+    - upol_mounted_patch_rw_dir_new_file_gated: ok after 256 cases, seed fixed in the test
     - control 1: fails with a shrunk counterexample
     - control 2: fails with a shrunk counterexample
   assumptions: none
   lane: proptest
 #### UPOL-177
   tool: proptest
-  items: upol_task_patch_rw_dir_only_allowed_reads
+  items: upol_mounted_patch_rw_dir_only_allowed_reads
   statement:
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
         #[test]
-        fn upol_task_patch_rw_dir_only_allowed_reads(initial in file_set(), read_allowed in subset_of(&initial), created in file_set(), changes in prop::collection::vec(any_dir_change(), 0..8)) {
+        fn upol_mounted_patch_rw_dir_only_allowed_reads(initial in file_set(), read_allowed in subset_of(&initial), created in file_set(), changes in prop::collection::vec(any_dir_change(), 0..8)) {
             let mut dir = DirModel::from(initial);
             for c in &changes { dir.apply(c); }
             for f in readable_files_rw(&dir, &read_allowed, &created) {
@@ -676,23 +658,23 @@ None.
             }
         }
     }
-  bound: proptest default 256 cases, up to 8 files at the decision, up to 8 files the task created and up to 7 later changes
+  bound: proptest default 256 cases, up to 8 files at the decision, up to 8 files that a process in the box created and up to 7 later changes
   narrower: the statement covers the pure model of the readable set, the real mount and the kernel behaviour for a link are left to the example tests
   controls:
     - readable_files_rw returns every file in the directory at read time and does not intersect with the allowed and created sets
   expected:
-    - upol_task_patch_rw_dir_only_allowed_reads: ok after 256 cases, seed fixed in the test
+    - upol_mounted_patch_rw_dir_only_allowed_reads: ok after 256 cases, seed fixed in the test
     - control 1: fails with a shrunk counterexample
   assumptions: none
   lane: proptest
 #### UPOL-179
   tool: proptest
-  items: upol_task_file_key_bound_to_verdict_path
+  items: upol_mounted_file_bound_to_verdict_path
   statement:
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
         #[test]
-        fn upol_task_file_key_bound_to_verdict_path(verdict in any_file_verdict(), opened in any_opened_file(&verdict)) {
+        fn upol_mounted_file_bound_to_verdict_path(verdict in any_file_verdict(), opened in any_opened_file(&verdict)) {
             match bind_file_key(&verdict, &opened) {
                 Ok(mount) => {
                     prop_assert_eq!(mount.canonical, verdict.canonical.clone());
@@ -711,75 +693,11 @@ None.
     - bind_file_key compares the inode and ignores the device
     - bind_file_key mounts the path again instead of the file it opened
   expected:
-    - upol_task_file_key_bound_to_verdict_path: ok after 256 cases, seed fixed in the test
+    - upol_mounted_file_bound_to_verdict_path: ok after 256 cases, seed fixed in the test
     - control 1: fails with a shrunk counterexample
     - control 2: fails with a shrunk counterexample
   assumptions: none
   lane: proptest
-#### UPOL-142
-  tool: kani
-  items: kani_task_patch_verdict_fails_closed
-  statement:
-    #[kani::proof]
-    #[kani::unwind(4)]
-    fn kani_task_patch_verdict_fails_closed() {
-        let declared: BoundedVec<DeclaredKey, 3> = kani::any();
-        let verdict: Option<BoundedVec<KeyVerdict, 3>> = kani::any();
-        if let Ok(mounts) = check_task_patch_verdict(&declared, verdict.as_ref()) {
-            let v = verdict.as_ref().unwrap();
-            for m in mounts.iter() {
-                let d = declared.iter().find(|d| d.name == m.name).unwrap();
-                let e = v.iter().find(|e| e.name == m.name).unwrap();
-                assert!(e.allowed);
-                assert!(e.kind == d.kind && e.mode == d.mode);
-            }
-        }
-    }
-  bound: up to 3 declared keys and 3 verdict entries with every kind and mode, unwind bound 4
-  narrower: the spec's domain is any number of keys, and a set of more than 3 keys or entries is not checked. The mount itself is left to the example tests
-  controls:
-    - check_task_patch_verdict mounts a key whose verdict entry is not allowed
-  expected:
-    - kani_task_patch_verdict_fails_closed: VERIFICATION SUCCESSFUL at unwind 4 within 600 seconds
-    - control 1: VERIFICATION FAILED on the assertion
-  assumptions:
-    - the daemon mounts only the keys that check_task_patch_verdict returns
-  lane: kani
-#### UPOL-143
-  tool: kani
-  items: kani_task_patch_verdict_fails_closed
-  statement:
-    #[kani::proof]
-    #[kani::unwind(4)]
-    fn kani_task_patch_verdict_fails_closed() {
-        let declared: BoundedVec<DeclaredKey, 3> = kani::any();
-        let verdict: Option<BoundedVec<KeyVerdict, 3>> = kani::any();
-        let result = check_task_patch_verdict(&declared, verdict.as_ref());
-        if !declared.is_empty() {
-            match &verdict {
-                None => assert!(result.is_err()),
-                Some(v) => {
-                    for d in declared.iter() {
-                        let ok = v.iter().any(|e| e.name == d.name && e.kind == d.kind && e.mode == d.mode);
-                        if !ok {
-                            assert!(result.is_err());
-                        }
-                    }
-                }
-            }
-        }
-    }
-  bound: up to 3 declared keys and 3 verdict entries with every kind and mode, unwind bound 4
-  narrower: the spec's domain is any number of keys, and a set of more than 3 keys or entries is not checked. The refusal of the real task and its error text are left to the example tests
-  controls:
-    - check_task_patch_verdict skips a declared key that has no verdict entry instead of refusing
-    - check_task_patch_verdict compares the kind of a key and ignores its mode
-  expected:
-    - kani_task_patch_verdict_fails_closed: VERIFICATION SUCCESSFUL at unwind 4 within 600 seconds
-    - control 1: VERIFICATION FAILED on the assertion
-    - control 2: VERIFICATION FAILED on the assertion
-  assumptions: none
-  lane: kani
 #### UPOL-120
   tool: proptest
   items: upol_convert_glob_to_like
@@ -1290,7 +1208,6 @@ None.
     - hash:
       - crates/user-policy/src/hash.rs: flat and directory loadouts hash alike, a rename or mode change changes the hash, and a read failure fails the activation
       - crates/minimal/src/loadouts.rs: computes the hash before the first gate that needs it
-      - crates/minimal/src/task.rs: computes the hash on the task path too
       test: just test-one upol_content_hash_flat_equals_directory
       test: just test-one upol_content_hash_changes_with_files
       test: just test-one upol_content_hash_before_first_gate
@@ -1892,12 +1809,12 @@ None.
   layers:
     - daemon:
       - crates/boxes/src/daemon/composer.rs: refuses to activate a box when the verdict omits an item it declares, or names a different commit
-      - crates/boxes/src/client/handler.rs: returns one entry for each hook, package and patch file the daemon names
-      test: just test-one upol_session_verdict_fails_closed
-      test: just test-one upol_session_verdict_covers_every_item
+      - crates/boxes/src/client/handler.rs: returns one entry for each hook, package, patch file and mounted host path the daemon names, with the kind and mode of a mounted path
+      test: just test-one upol_box_verdict_fails_closed
+      test: just test-one upol_box_verdict_covers_every_item
   produces: none
   consumes: none
-  proof: The daemon refuses a box whose verdict leaves out a hook, a package or a patch file.
+  proof: The daemon refuses a box whose verdict leaves out a hook, a package, a patch file or a mounted host path.
   depends on:
     - blocked by T38
 ### T40 — Prove the verdict end to end
@@ -1921,37 +1838,32 @@ None.
   depends on:
     - blocked by T38
     - blocked by T39
-### T41 — Decide the variables of a task
+### T41 — Start every box through one gate
   slice: S9
   kind: task
-  covers: UPOL-132, UPOL-133, UPOL-134, UPOL-135, UPOL-136, UPOL-137
+  covers: UPOL-136, UPOL-137
   size: L
-  est: 340 code, 420 tests
+  est: 220 code, 300 tests
   executor: agent
   difficulty: needs care
   model: strongest
-  diagnostics: a refusal says the task did not start and names the variable
+  diagnostics: a refusal from inside a box names the item that needs the host and the command to run on the host
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
-    - task:
-      - crates/minimal/src/task.rs: decides readHostVariable and setBoxVariable requests for a task, with the project hash pins
-      - crates/minimal/src/prompt.rs: shows a task the same prompts and refusals as a session
-      - crates/mip/src/cmd_run.rs: refuses a task with inherited host values when run inside a box
-      test: just test-one upol_task_host_variable_request
-      test: just test-one upol_task_literal_variable_request
-      test: just test-one upol_task_variable_coexist
-      test: just test-one upol_task_pinned_rules
-      test: just test-one upol_in_box_run_refuses_host_variables
-      test: just test-one upol_task_path_same_gate
+    - start:
+      - crates/minimal/src/task.rs: starts the box of min task run through the same gate as every other command that starts a box, and drops the gate of its own; accepts --no-prompt
+      - crates/mip/src/cmd_run.rs: refuses an in-box run of a box that inherits a host value or declares a patch that mounts a host path, with exit 2
+      test: just test-one upol_in_box_run_refuses_host_items
+      test: just test-one upol_every_box_command_accepts_no_prompt
   produces: none
   consumes: none
-  proof: A task that inherits a host variable gets it only when the policy allows it.
+  proof: Run min task run under a policy with no rule for a host variable and with the --no-prompt flag, and see the same refusal that min box create prints.
   depends on:
     - blocked by T12
     - blocked by T20
     - blocked by T24
     - blocked by T40
-### T42 — Decide the read-only patch keys of a task
+### T42 — Decide the read-only host paths that a box mounts
   slice: S9
   kind: task
   covers: UPOL-138, UPOL-140, UPOL-158, UPOL-159, UPOL-163, UPOL-166
@@ -1963,21 +1875,24 @@ None.
   diagnostics: a refusal names the file under the directory that the policy denied
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
-    - patches:
-      - crates/minimal/src/task.rs: decides a readHostFile request for a key and for each file under a directory key; a key under ~/ makes none
-      - docs/reference/user-policy.md: describes the writeBoxFile gate on the path where each key is placed
-      test: just test-one upol_task_patch_read_request
-      test: just test-one upol_task_home_patch_no_request
-      test: just test-one upol_task_patch_dir_descendant_requests
-      test: just test-one upol_task_patch_dir_descendant_denied
-      test: just test-one upol_task_patch_dir_only_allowed_files
+    - mounts:
+      - crates/minimal/src/lib.rs: declares the box_mounts module
+      - crates/minimal/src/box_mounts.rs (new): decides a readHostFile request for a read-only patch that mounts a host path and for each file under a directory, for any box that declares one; a path under ~/ makes none
+      - crates/minimald/src/exec/process.rs: mounts only the patches that the verdict allows, with the same kind and mode
+      - docs/reference/user-policy.md: describes the writeBoxFile gate on the path where each patch is placed
+      test: just test-one upol_mounted_patch_read_request
+      test: just test-one upol_mounted_home_patch_no_request
+      test: just test-one upol_mounted_patch_dir_descendant_requests
+      test: just test-one upol_mounted_patch_dir_descendant_denied
+      test: just test-one upol_mounted_patch_dir_only_allowed_files
       test: just test-one upol_reference_describes_write_box_file
-  produces: none
+  produces:
+    - crates/minimal/src/box_mounts.rs
   consumes: none
-  proof: A task reads only the files under a patch directory that the policy allows.
+  proof: A box reads only the files under a mounted patch directory that the policy allows.
   depends on:
     - blocked by T41
-### T43 — Decide the read-write patch keys of a task
+### T43 — Decide the read-write host paths that a box mounts
   slice: S9
   kind: task
   covers: UPOL-139, UPOL-157, UPOL-172, UPOL-173, UPOL-177, UPOL-179
@@ -1989,49 +1904,22 @@ None.
   diagnostics: a refusal names the path and the rule
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
-    - patches:
-      - crates/minimal/src/task.rs: decides read and write requests for a read-write key, and creates a file only at an allowed path
-      - crates/boxes/src/wire/policy.rs: the verdict for a file key carries the canonical path
-      test: just test-one upol_task_patch_read_write_requests
-      test: just test-one upol_task_patch_write_box_file_request
-      test: just test-one upol_task_patch_rw_dir_descendant_requests
-      test: just test-one upol_task_patch_rw_dir_new_file_gated
-      test: just test-one upol_task_patch_rw_dir_only_allowed_reads
-      test: just test-one upol_task_file_key_bound_to_verdict_path
+    - mounts:
+      - crates/minimal/src/box_mounts.rs: decides read and write requests for a read-write patch, and answers the daemon when a process in the box creates a file under it, so a file is created only at an allowed path
+      - crates/boxes/src/wire/policy.rs: the verdict for a mounted file carries the canonical path, the device and the inode
+      test: just test-one upol_mounted_patch_read_write_requests
+      test: just test-one upol_mounted_patch_write_box_file_request
+      test: just test-one upol_mounted_patch_rw_dir_descendant_requests
+      test: just test-one upol_mounted_patch_rw_dir_new_file_gated
+      test: just test-one upol_mounted_patch_rw_dir_only_allowed_reads
+      test: just test-one upol_mounted_file_bound_to_verdict_path
   produces: none
-  consumes: none
-  proof: A task can create a file under a read-write key directory only where the policy allows.
-  depends on:
-    - blocked by T41
-### T44 — Mount and install only what the verdict allows
-  slice: S9
-  kind: task
-  covers: UPOL-141, UPOL-142, UPOL-143, UPOL-144, UPOL-145, UPOL-146
-  size: L
-  est: 300 code, 420 tests
-  executor: agent
-  difficulty: needs care
-  model: strongest
-  diagnostics: the refusal says the daemon had no verdict or the key is not in the verdict
-  observability: one log line for each decision, with the principal, the action, the resource and the outcome
-  layers:
-    - verdict:
-      - crates/minimal/src/task.rs: sends the daemon a verdict for the patches and packages of a task
-      - crates/minimald/src/exec/process.rs: mounts only the keys that the verdict allows, and installs only the allowed packages
-      - crates/mip/src/cmd_run.rs: refuses an in-box run of a task that declares patches, with exit 2
-      test: just test-one upol_task_patch_verdict_sent
-      test: just test-one upol_task_mounts_only_allowed_keys
-      test: just test-one upol_task_patch_verdict_fails_closed
-      test: just test-one upol_in_box_run_refuses_patches
-      test: just test-one upol_task_install_package_request
-      test: just test-one upol_task_installs_only_allowed_packages
-  produces: none
-  consumes: none
-  proof: A task with a denied patch key does not start and the refusal names the key.
+  consumes:
+    - crates/minimal/src/box_mounts.rs
+  proof: A process in a box can create a file under a read-write mounted directory only where the policy allows.
   depends on:
     - blocked by T42
-    - blocked by T43
-### T45 — Prove task decisions end to end
+### T45 — Prove one start path and mounted host paths end to end
   slice: S9
   kind: integration
   covers: none
@@ -2040,20 +1928,19 @@ None.
   executor: agent
   difficulty: routine
   model: light
-  diagnostics: a failed case prints the task, the request and the outcome
+  diagnostics: a failed case prints the box, the request and the outcome
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: cases that run a task with a variable, a patch key and a package
+      - crates/minimal/tests/cli.rs: cases that run min task run with a variable and a mounted path, and a session box with the same settings, and compare the decisions
       test: just test-one upol_s9_end_to_end
   produces: none
   consumes: none
-  proof: Run min task run and see the same decisions, prompts and refusals as a session box.
+  proof: Run min task run with a patch that mounts a host path, and see the same decisions, prompts and refusals as any other box.
   depends on:
     - blocked by T41
     - blocked by T42
     - blocked by T43
-    - blocked by T44
 ### T46 — Convert a TOML policy to Cedar
   slice: S10
   kind: task
@@ -2418,29 +2305,27 @@ None.
     - blocked by T56
     - blocked by T57
     - blocked by T58
-### T60 — Give a task box the same requests and describe the change
+### T60 — Add the default examples and describe the change
   slice: S12
   kind: task
-  covers: UPOL-193, UPOL-222, UPOL-223, UPOL-225
+  covers: UPOL-222, UPOL-223, UPOL-225
   size: M
-  est: 200 code, 260 tests
+  est: 120 code, 180 tests
   executor: agent
   difficulty: routine
   model: standard
   diagnostics: the release note says a project with these settings asks once for each item
-  observability: one log line for each request of a task box, as for a session box
+  observability: none: the examples and the pages add no behaviour at run time
   layers:
-    - task:
-      - crates/minimal/src/task.rs: decides the same credential and network requests for a task box
+    - docs:
       - crates/user-policy/src/default_policy.cedar: adds commented examples for credentials, egress, ingress and host_ip
       - docs/reference/user-policy.md: describes the new actions, resources and the ask annotation
-      test: just test-one upol_task_box_gets_same_network_and_credential_requests
       test: just test-one upol_default_policy_network_credential_examples
       test: just test-one upol_reference_describes_network_credential_actions
       test: just test-one upol_release_notes_state_network_approvals
   produces: none
   consumes: none
-  proof: A task that opens egress to a host is asked the same question as a session box.
+  proof: A new install has commented examples of a credential rule and a network rule, and the reference page names the new actions.
   depends on:
     - blocked by T59
 ### T61 — Let --yes answer network requests once

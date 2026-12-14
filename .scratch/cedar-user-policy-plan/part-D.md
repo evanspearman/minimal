@@ -390,29 +390,27 @@
     - blocked by T56
     - blocked by T57
     - blocked by T58
-### T60 — Give a task box the same requests and describe the change
+### T60 — Add the default examples and describe the change
   slice: S12
   kind: task
-  covers: UPOL-193, UPOL-222, UPOL-223, UPOL-225
+  covers: UPOL-222, UPOL-223, UPOL-225
   size: M
-  est: 200 code, 260 tests
+  est: 120 code, 180 tests
   executor: agent
   difficulty: routine
   model: standard
   diagnostics: the release note says a project with these settings asks once for each item
-  observability: one log line for each request of a task box, as for a session box
+  observability: none: the examples and the pages add no behaviour at run time
   layers:
-    - task:
-      - crates/minimal/src/task.rs: decides the same credential and network requests for a task box
+    - docs:
       - crates/user-policy/src/default_policy.cedar: adds commented examples for credentials, egress, ingress and host_ip
       - docs/reference/user-policy.md: describes the new actions, resources and the ask annotation
-      test: just test-one upol_task_box_gets_same_network_and_credential_requests
       test: just test-one upol_default_policy_network_credential_examples
       test: just test-one upol_reference_describes_network_credential_actions
       test: just test-one upol_release_notes_state_network_approvals
   produces: none
   consumes: none
-  proof: A task that opens egress to a host is asked the same question as a session box.
+  proof: A new install has commented examples of a credential rule and a network rule, and the reference page names the new actions.
   depends on:
     - blocked by T59
 ### T61 — Let --yes answer network requests once

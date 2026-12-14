@@ -22,7 +22,7 @@ lines.
 |---|---|---|---|
 | A Policy core | S0 host variables, S1 host files and box files, S2 hash pins, S3 coexist | 74 | 20 |
 | B Principals and prompts | S4 packages, S5 hooks, S6 prompts and trust, S7 loadouts | 58 | 17 |
-| C Verdict, tasks and convert | S8 see what was ignored, S9 tasks, S10 convert and default | 49 | 12 |
+| C Verdict, mounted paths and convert | S8 see what was ignored, S9 one start path and mounted host paths, S10 convert and default | 39 | 11 |
 | D Credentials and network | S11 ask rules and credentials, S12 network and certificates | 51 | 13 |
 
 Parts wait on each other in this order: 0, then A, then B and C, then D. Part B waits on
@@ -57,3 +57,12 @@ and C.
 - `## Design` is new. It holds the design notes and one evidence entry for each requirement at T1 or T2. The entries were drafted, not compiled, so check each statement before a harness is written.
 - The spec added UPOL-223 (the reference page), made UPOL-225 a T0 check and renamed the UPOL-234 check, so T53 and T60 carry the new test lines and T60 prices its tests at 260 lines.
 - Run the check with `plan-lint --spec docs/specs/32-spec-cedar-user-policy/32-spec-cedar-user-policy.md --repo gominimal/minimal --repo-root . .scratch/cedar-user-policy-plan/plan-full.md`.
+
+## One start path for every box
+
+Spec 32 no longer names a session or a task in a requirement. A requirement states a setting of the box and applies to every box that has it (AGENTS.md, "Naming: box, Box Type, sandbox").
+
+- Retired requirements: UPOL-132 to 135, 141 to 146 and 193. Each restated for a task what another requirement states for any box. UPOL-174 and 176 now carry one verdict check and one verdict shape for hooks, packages, patch files and mounted host paths. UPOL-137 now says every command that starts a box accepts `--no-prompt`.
+- Slice S9 is "One start path and mounted host paths". T41 makes `min task run` start its box through the shared gate and drop the gate of its own. T42 and T43 decide the patches that mount a host path, in a new `box_mounts.rs` that any box uses. T44 and the second verdict check are gone. T60 lost its `task.rs` wiring.
+- Part 0 still says "patch" until it lands. The spec's requirement names for mounted patches are `upol_mounted_patch_*`.
+- Open question for the author: T60's `observability:` is `none`, and the tree has a signal it could use (the plan check asks about it at checkpoint 2).

@@ -811,7 +811,6 @@ None.
     - hash:
       - crates/user-policy/src/hash.rs: flat and directory loadouts hash alike, a rename or mode change changes the hash, and a read failure fails the activation
       - crates/minimal/src/loadouts.rs: computes the hash before the first gate that needs it
-      - crates/minimal/src/task.rs: computes the hash on the task path too
       test: just test-one upol_content_hash_flat_equals_directory
       test: just test-one upol_content_hash_changes_with_files
       test: just test-one upol_content_hash_before_first_gate
