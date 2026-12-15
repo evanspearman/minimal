@@ -32,14 +32,16 @@ None.
 ## Spikes
 None.
 ## Design
-- A new crate `crates/user-policy` holds the policy engine. `src/lib.rs` loads `user_policy.cedar` from the config directory and checks it against the embedded schema, and `minimal` calls it for every request.
-- The outcome mapping is one pure function in `crates/user-policy/src/outcome.rs`. It takes a summary of the Cedar answer, which is the decision, the matching rules and their `@effect` annotations, and returns Allowed, Ignored, Denied or Undecided. Nothing in it reads a file, a clock or global state, so a model checker can read the whole function.
-- Entities and the request context are built in `crates/user-policy/src/entities.rs`: Project entities with `path`, `sha256`, `upstream_url` and `upstream_commit`, and `context.box`. The content hash of a principal is `crates/user-policy/src/hash.rs`, a SHA-256 over a versioned header and the principal's files, with no git and no ignore file, and with a symlink hashed as its target text.
-- The rules writer, `crates/user-policy/src/rules.rs`, finds a rule that nearly matches an Undecided request except for its pin, and writes the rule that a permanent answer or a headless refusal prints. `crates/user-policy/src/convert.rs` turns allow, deny and ignore rules and globs into `permit` and `forbid` rules that match the schema.
-- `crates/minimal` asks and refuses. `crates/minimal/src/prompt.rs` is the one place a question is built and answered, and the headless refusal and the `--yes` answer pass through it. A command never decides a request itself.
-- A credential request has one effective outcome. `crates/minimal/src/credential_approval.rs` takes the user policy's outcome for an `accessBoxCredential` request, consults the organization's table in `crates/client-config/src/credential_rules.rs` as the architecture of record states, and returns the outcome that every later step reads: the question, the coexist requests and the mint.
-- A restart and a resume run the same gate as a creation, with the principals that the box record names, so an allow once for a mount, a network item, a credential or a start hook holds for one run, and a later forbid reaches those items at the box's next start. The gate covers only what a start applies. A host file copied into the box, a package installed in it and a certificate trusted in it stay on the box's disk until the user removes them, and the gate does not undo them.
-- A coexist request is decided after its request is Allowed, for each principal in the box, and a box item takes effect only when the request and every coexist request on it are Allowed.
+- A new crate `crates/user-policy` holds the policy engine. `src/lib.rs` loads `user_policy.cedar` and checks it against the embedded schema, and `minimal` calls it for every request.
+- The outcome mapping is one pure function in `crates/user-policy/src/outcome.rs`. It reads no file, clock or global state, so a model checker can read the whole function.
+- Entities and the request context are built in `crates/user-policy/src/entities.rs`. The content hash of a principal is in `crates/user-policy/src/hash.rs`.
+- `crates/user-policy/src/rules.rs` writes the rules that a permanent answer or a headless refusal prints, and `crates/user-policy/src/convert.rs` converts the TOML policy.
+- `crates/minimal` asks and refuses. `crates/minimal/src/prompt.rs` is the one place a question is built and answered. A command never decides a request itself.
+- `crates/minimal/src/credential_approval.rs` returns the one effective outcome of an `accessBoxCredential` request (UPOL-234), and every later step reads it.
+- The requests for mounted host paths are decided in `crates/minimal/src/box_mounts.rs`, and the requests for network items in `crates/minimal/src/box_network.rs`.
+- A restart and a resume run the same gate as a creation (UPOL-238).
+- Coexist requests are decided in the same gate as the request that they follow (UPOL-053 to UPOL-056).
+- The plan states where each change goes and in what order. The spec states what each change does, and a task note points at a requirement and does not restate it.
 ### Evidence
 #### UPOL-009
   tool: kani
@@ -753,11 +755,11 @@ None.
   lane: proptest
 #### UPOL-183
   tool: kani
-  items: kani_outcome_mapping_is_total
+  items: kani_ask_outcome_mapping_is_total
   statement:
     #[kani::proof]
     #[kani::unwind(5)]
-    fn kani_outcome_mapping_is_total() {
+    fn kani_ask_outcome_mapping_is_total() {
         let s: ResponseSummary = kani::any();
         kani::assume(s.matched.len() <= 4);
         kani::assume(s.decision == CedarDecision::Deny);
@@ -771,7 +773,7 @@ None.
   controls:
     - map_outcome returns Ignored when any matched rule carries the ignore mark, whatever else is matched
   expected:
-    - kani_outcome_mapping_is_total: VERIFICATION SUCCESSFUL at unwind 5 within 600 seconds
+    - kani_ask_outcome_mapping_is_total: VERIFICATION SUCCESSFUL at unwind 5 within 600 seconds
     - control 1: VERIFICATION FAILED on the assertion
   assumptions:
     - the summary holds one mark for each matched forbid rule, built from the Cedar response
@@ -859,7 +861,7 @@ None.
   size: L
   est: 420 code, 420 tests
   executor: agent
-  difficulty: unknown ground
+  difficulty: needs care
   model: strongest
   diagnostics: a failed load names the file, the line and what is wrong, with exit 3
   observability: one log line for each load, with the path read and whether it parsed
@@ -868,10 +870,11 @@ None.
       - Cargo.toml: adds crates/user-policy and the cedar-policy dependency
       - Cargo.lock: records the new dependency
       - crates/user-policy/Cargo.toml (new): declares the crate and its dependencies
-      - crates/user-policy/src/lib.rs (new): loads the file from the config directory and checks it against the embedded schema
-      - crates/user-policy/schema/user_policy.cedarschema (new): the one schema file: principals, actions, resources and their attributes
-      - crates/minimal/src/config.rs: resolves the policy path from the config directory and the --config-dir flag
-      - crates/minimal/src/cmd/boxes/create.rs: stops every box-starting command with exit 3 when the file fails to load
+      - crates/user-policy/src/lib.rs (new): the load and schema check (UPOL-001, UPOL-003)
+      - crates/user-policy/schema/user_policy.cedarschema (new): the schema file (UPOL-003, UPOL-005)
+      - crates/minimal/src/config.rs: the policy path resolution (UPOL-001, UPOL-002)
+      - crates/minimal/src/cmd/boxes/create.rs: the policy load before a box starts (UPOL-006)
+      - crates/minimal/src/main.rs: the exit mapping of a failed policy load (UPOL-006, UPOL-007)
       test: just test-one upol_policy_read_from_config_dir
       test: just test-one upol_policy_follows_config_dir_flag
       test: just test-one upol_policy_validated_against_embedded_schema
@@ -881,7 +884,7 @@ None.
   produces:
     - crates/user-policy/src/lib.rs
   consumes: none
-  proof: A user who writes a bad rule sees min refuse to start a box and name the file, the line and the problem.
+  proof: A user who writes a bad rule sees min box create refuse to start a box and name the file, the line and the problem.
 ### T2 — Map Cedar answers to the four outcomes
   slice: S0
   kind: task
@@ -895,7 +898,7 @@ None.
   observability: one log line for each evaluation, with the outcome and the ids of the rules that matched
   layers:
     - outcome:
-      - crates/user-policy/src/outcome.rs (new): a pure function from a summary of the Cedar answer to Allowed, Ignored, Denied or Undecided
+      - crates/user-policy/src/outcome.rs (new): the mapping from the Cedar answer to the outcome (UPOL-009 to UPOL-014)
       - crates/user-policy/src/lib.rs: declares the outcome module
       test: just test-one upol_outcome_allow
       test: just test-one upol_outcome_ignored
@@ -923,9 +926,9 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - entities:
-      - crates/user-policy/src/entities.rs (new): builds Project entities with path, sha256, upstream_url and upstream_commit, and the request context.box
+      - crates/user-policy/src/entities.rs (new): Project entities and the request context.box (UPOL-017, UPOL-020, UPOL-022)
       - crates/user-policy/src/lib.rs: declares the entities module
-      - crates/minimal/src/cmd/boxes/create.rs: passes the canonical project root and the box entry name to the policy
+      - crates/minimal/src/cmd/boxes/create.rs: the project root and box entry name passed to the policy (UPOL-017, UPOL-022, UPOL-024)
       test: just test-one upol_project_entity_id_canonical
       test: just test-one upol_project_owns_expanded_entry_items
       test: just test-one upol_project_attributes
@@ -938,10 +941,41 @@ None.
   proof: A rule that names one box of a project decides no request from any other box.
   depends on:
     - blocked by T1
+### T77 — Hand the Cedar policy to the code that read the TOML policy
+  slice: S0
+  kind: task
+  covers: UPOL-008
+  size: M
+  est: 220 code, 160 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: a start that still reads the TOML policy fails the test that names the file
+  observability: one log line for each policy handed over, with the path it came from
+  layers:
+    - plumbing:
+      - crates/minimal/Cargo.toml: depends on crates/user-policy
+      - crates/boxes/Cargo.toml: depends on crates/user-policy
+      - crates/mip/Cargo.toml: depends on crates/user-policy
+      - crates/boxes/src/core/policy.rs: the policy type that the start path holds (UPOL-008)
+      - crates/minimal/src/config.rs: read_user_policy returns the Cedar policy
+      - crates/minimal/src/task.rs: min task run calls the Cedar policy where it called the TOML policy
+      - crates/mip/src/main.rs: UserPolicyGate reads the Cedar policy
+      - Cargo.lock: records the new dependencies
+      test: just test-one upol_toml_policy_not_read
+      test: just test-one upol_cedar_policy_reaches_every_start_path
+  produces: none
+  consumes:
+    - crates/user-policy/src/lib.rs
+  proof: A user whose only policy file is user_policy.toml sees no rule of it decide a request.
+  depends on:
+    - blocked by T2
+    - blocked by T3
+    - blocked by T1
 ### T4 — Decide each inherited host variable
   slice: S0
   kind: task
-  covers: UPOL-008, UPOL-044, UPOL-045, UPOL-112, UPOL-147
+  covers: UPOL-044, UPOL-045, UPOL-112, UPOL-147
   size: L
   est: 340 code, 350 tests
   executor: agent
@@ -951,10 +985,14 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - gate:
-      - crates/boxes/src/client/handler.rs: classify_var and gate_pending_vars ask the Cedar policy for a readHostVariable or setBoxVariable request
-      - crates/boxes/src/core/compose.rs: carries the outcome of each variable into the composition
-      - crates/boxes/src/wire/policy.rs: the variable verdict carries the rule ids that decided it
-      test: just test-one upol_toml_policy_not_read
+      - crates/boxes/src/client/handler.rs: classify_var and gate_pending_vars (UPOL-044, UPOL-045, UPOL-147)
+      - crates/boxes/src/core/compose.rs: the composition of variable outcomes (UPOL-044, UPOL-112)
+      - crates/boxes/src/wire/policy.rs: the variable verdict (UPOL-112)
+      - crates/boxes/src/daemon/composer.rs: follows the changed verdict type
+      - crates/boxes/src/wire/request.rs: follows the changed verdict type
+      - crates/boxes/tests/client_flow2.rs: fixtures follow the changed verdict type
+      - crates/minimald/src/box_manager/tests.rs: fixtures follow the changed verdict type
+      - crates/minimal/src/tests.rs: fixtures follow the changed verdict type
       test: just test-one upol_inherited_variable_read_request
       test: just test-one upol_default_fallback_is_set_request
       test: just test-one upol_denial_names_rule
@@ -963,8 +1001,7 @@ None.
   consumes: none
   proof: A project that inherits a host variable gets that variable only when the policy allows it.
   depends on:
-    - blocked by T2
-    - blocked by T3
+    - blocked by T77
 ### T5 — Ask about an Undecided request and remember the answer
   slice: S0
   kind: task
@@ -978,8 +1015,8 @@ None.
   observability: one log line for each answer, with the choice and the rule id written
   layers:
     - prompt:
-      - crates/minimal/src/prompt.rs: offers allow once, ignore once, abort, allow permanently, ignore permanently and deny permanently
-      - crates/user-policy/src/lib.rs: appends one rule with a prompt- id to user_policy.cedar and leaves every other byte unchanged
+      - crates/minimal/src/prompt.rs: the request prompt (UPOL-046, UPOL-085, UPOL-086, UPOL-088)
+      - crates/user-policy/src/lib.rs: the rule append (UPOL-086, UPOL-091)
       test: just test-one upol_read_variable_prompt_names
       test: just test-one upol_prompt_choices
       test: just test-one upol_permanent_answer_appends_rule
@@ -994,8 +1031,8 @@ None.
   slice: S0
   kind: task
   covers: UPOL-004, UPOL-106, UPOL-107, UPOL-108
-  size: M
-  est: 200 code, 280 tests
+  size: L
+  est: 200 code, 360 tests
   executor: agent
   difficulty: routine
   model: standard
@@ -1003,18 +1040,73 @@ None.
   observability: one log line for each refusal, with the count of rules printed
   layers:
     - headless:
-      - crates/minimal/src/prompt.rs: with --no-prompt, --no-input or no terminal, fails with exit 2 and prints one ready-to-paste Cedar rule for each Undecided request
-      - crates/minimal/src/cmd/boxes/create.rs: names <config>/minimal/user_policy.cedar in the refusal
-      - docs/reference/user-policy.md: links to the schema file and keeps no copy of it
+      - crates/minimal/src/prompt.rs: the headless refusal (UPOL-106 to UPOL-108)
+      - crates/minimal/src/cmd/boxes/create.rs: the headless refusal (UPOL-106 to UPOL-108)
+      - docs/reference/user-policy.md: the schema link (UPOL-004)
       test: just test-one upol_reference_links_schema
       test: just test-one upol_headless_no_trust_prompt
       test: just test-one upol_headless_undecided_fails
       test: just test-one upol_headless_prints_rules
+      test: just test-one upol_headless_other_request_ignored_or_denied_no_rule
+      test: just test-one upol_headless_credential_org_ask_prints_no_rule
   produces: none
   consumes: none
   proof: A script that runs min with no terminal gets a refusal that holds the rule to paste.
   depends on:
     - blocked by T4
+    - blocked by T5
+### T41 — Start every box through one gate
+  slice: S0
+  kind: task
+  covers: UPOL-136, UPOL-137
+  size: L
+  est: 220 code, 300 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: a refusal from inside a box names the item that needs the host and says that the command must run on the host
+  observability: one log line for each decision, with the principal, the action, the resource and the outcome
+  layers:
+    - start:
+      - crates/minimal/src/task.rs: the start path of min task run and its --no-prompt flag (UPOL-136, UPOL-137)
+      - crates/mip/src/cmd_run.rs: the in-box run check (UPOL-136)
+      - crates/minimal/src/cli.rs: TaskRunArgs (UPOL-137)
+      test: just test-one upol_in_box_run_refuses_host_items
+      test: just test-one upol_every_box_command_accepts_no_prompt
+  produces: none
+  consumes: none
+  proof: Run min task run under a policy with no rule for a host variable and with the --no-prompt flag, and see the same refusal that min box create prints.
+  depends on:
+    - blocked by T4
+    - blocked by T6
+### T46 — Convert a TOML policy to Cedar
+  slice: S0
+  kind: task
+  covers: UPOL-118, UPOL-119, UPOL-120, UPOL-121, UPOL-126, UPOL-169
+  size: L
+  est: 380 code, 420 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: the refusal when only the TOML file exists names the command to run, and an existing Cedar file is kept without --force
+  observability: one log line for each rule converted or left as a comment
+  layers:
+    - convert:
+      - crates/user-policy/src/convert.rs (new): converts allow, deny and ignore rules and globs into permit and forbid rules that match the schema
+      - crates/user-policy/src/lib.rs: declares the convert module
+      - crates/boxes/src/core/policy.rs: exposes the old TOML rules for conversion
+      - crates/minimal/src/cli.rs: the policy convert verb (UPOL-119, UPOL-169)
+      test: just test-one upol_toml_without_cedar_refuses
+      test: just test-one upol_convert_writes_cedar_keeps_toml
+      test: just test-one upol_convert_glob_to_like
+      test: just test-one upol_convert_unconvertible_as_comment
+      test: just test-one upol_converted_policy_validates
+      test: just test-one upol_convert_refuses_to_replace
+  produces: none
+  consumes: none
+  proof: Running min policy convert on a TOML policy writes a Cedar file that min accepts.
+  depends on:
+    - blocked by T1
 ### T7 — Prove host variable decisions end to end
   slice: S0
   kind: integration
@@ -1028,7 +1120,7 @@ None.
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: a case that runs min with an allowed, an ignored, a denied and an undecided host variable
+      - crates/minimal/tests/cli.rs: the end-to-end case for host variable decisions
       test: just test-one upol_s0_end_to_end
   produces: none
   consumes: none
@@ -1040,6 +1132,9 @@ None.
     - blocked by T4
     - blocked by T5
     - blocked by T6
+    - blocked by T41
+    - blocked by T46
+    - blocked by T77
 ### T8 — Decide the host files that a patch copies
   slice: S1
   kind: task
@@ -1053,9 +1148,9 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - files:
-      - crates/mip/src/patch_gate.rs: decides a readHostFile request for each host file a patch copies, and for each symlink on its path
-      - crates/boxes/src/client/handler.rs: gate_pending_patches and classify_patch_file use the Cedar outcome
-      - crates/user-policy/src/entities.rs: adds HostFile entities with a path attribute
+      - crates/mip/src/patch_gate.rs: the readHostFile requests for patched host files (UPOL-038, UPOL-039)
+      - crates/boxes/src/client/handler.rs: gate_pending_patches and classify_patch_file (UPOL-038 to UPOL-042)
+      - crates/user-policy/src/entities.rs: HostFile entities (UPOL-038)
       test: just test-one upol_patch_file_read_request
       test: just test-one upol_symlink_two_requests
       test: just test-one upol_symlink_needs_both_allowed
@@ -1072,7 +1167,7 @@ None.
   kind: task
   covers: UPOL-148, UPOL-167, UPOL-168, UPOL-171
   size: L
-  est: 300 code, 280 tests
+  est: 300 code, 300 tests
   executor: agent
   difficulty: needs care
   model: strongest
@@ -1080,13 +1175,14 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - copy:
-      - crates/boxes/src/client/handler.rs: copies from a snapshot of the decided file, or decides again when the symlink target changes
-      - crates/minimald/src/exec/process.rs: places a file only when the destination and its parents are not symlinks
-      - docs/specs/29-spec-box-local-first/29-spec-box-local-first.md: states that loadout patches are readHostFile requests under the user policy
+      - crates/boxes/src/client/handler.rs: the patch copy (UPOL-167, UPOL-168)
+      - crates/minimald/src/env.rs: where the daemon places a patch file in the box (UPOL-171)
+      - docs/specs/29-spec-box-local-first/29-spec-box-local-first.md: the reading of loadout patches (UPOL-148)
       test: just test-one upol_spec29_follows_policy
       test: just test-one upol_patch_copies_decided_file
       test: just test-one upol_symlink_retarget_decides_again
       test: just test-one upol_patch_refuses_symlink_destination
+      test: just test-one upol_patch_unlisted_remedy_exits_2
   produces: none
   consumes: none
   proof: A file that changes between the decision and the copy is decided again before it enters the box.
@@ -1105,9 +1201,9 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - vars:
-      - crates/boxes/src/client/handler.rs: decides a setBoxVariable request for each literal variable before loadouts merge
-      - crates/boxes/src/core/compose.rs: composes the box with the loadout value when an Ignored rule hides the other
-      - crates/minimal/src/prompt.rs: asks about an Undecided setBoxVariable request
+      - crates/boxes/src/client/handler.rs: the setBoxVariable requests for literal variables (UPOL-047, UPOL-050)
+      - crates/boxes/src/core/compose.rs: the composition of an Ignored variable (UPOL-051)
+      - crates/minimal/src/prompt.rs: the setBoxVariable question (UPOL-048)
       test: just test-one upol_literal_variable_set_request
       test: just test-one upol_set_variable_prompt_shows_value
       test: just test-one upol_set_variable_denied_names
@@ -1119,6 +1215,7 @@ None.
   proof: A variable that a rule ignores leaves the box without it, and the other loadout value stays.
   depends on:
     - blocked by T7
+    - blocked by T9
 ### T11 — Decide the files that a patch places in a box
   slice: S1
   kind: task
@@ -1132,9 +1229,13 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - write:
-      - crates/boxes/src/client/handler.rs: decides a writeBoxFile request on the absolute path in the box
-      - crates/minimal/src/prompt.rs: asks about an Undecided writeBoxFile request
-      - crates/boxes/src/wire/policy.rs: the patch verdict carries the writeBoxFile outcome
+      - crates/boxes/src/client/handler.rs: the writeBoxFile requests (UPOL-152)
+      - crates/minimal/src/prompt.rs: the writeBoxFile question (UPOL-153)
+      - crates/boxes/src/wire/policy.rs: the patch verdict (UPOL-155, UPOL-156)
+      - crates/boxes/src/wire/request.rs: follows the changed verdict type
+      - crates/boxes/tests/client_flow2.rs: fixtures follow the changed verdict type
+      - crates/minimald/src/box_manager/tests.rs: fixtures follow the changed verdict type
+      - crates/minimal/src/tests.rs: fixtures follow the changed verdict type
       test: just test-one upol_patch_write_box_file_request
       test: just test-one upol_write_box_file_prompt_shows_path
       test: just test-one upol_write_box_file_denied_names
@@ -1145,6 +1246,7 @@ None.
   proof: A file whose box path the policy denies stops the box from starting, with the path named.
   depends on:
     - blocked by T8
+    - blocked by T10
 ### T12 — Prove file and variable decisions end to end
   slice: S1
   kind: integration
@@ -1158,7 +1260,7 @@ None.
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: cases for a patched host file, a symlinked file, a literal variable and a placed file
+      - crates/minimal/tests/cli.rs: the end-to-end cases for file and variable decisions
       test: just test-one upol_s1_end_to_end
   produces: none
   consumes: none
@@ -1181,7 +1283,7 @@ None.
   observability: one log line for each hash, with the principal and the digest
   layers:
     - hash:
-      - crates/user-policy/src/hash.rs (new): SHA-256 over the versioned header and the files of a principal, with no git, no ignore file and symlinks as target text
+      - crates/user-policy/src/hash.rs (new): the content hash (UPOL-025 to UPOL-029)
       - crates/user-policy/src/lib.rs: declares the hash module
       test: just test-one upol_content_hash_definition
       test: just test-one upol_content_hash_without_git_repo
@@ -1208,8 +1310,8 @@ None.
   observability: one log line for each hash, with the principal, the action, the resource and the outcome
   layers:
     - hash:
-      - crates/user-policy/src/hash.rs: flat and directory loadouts hash alike, a rename or mode change changes the hash, and a read failure fails the activation
-      - crates/minimal/src/loadouts.rs: computes the hash before the first gate that needs it
+      - crates/user-policy/src/hash.rs: layout, rename, mode and read-failure handling of the hash (UPOL-031 to UPOL-034)
+      - crates/minimal/src/loadouts.rs: the point where the hash is computed (UPOL-033)
       test: just test-one upol_content_hash_flat_equals_directory
       test: just test-one upol_content_hash_changes_with_files
       test: just test-one upol_content_hash_before_first_gate
@@ -1235,10 +1337,12 @@ None.
       - crates/minimal/src/cli.rs: adds the policy hash verb
       - crates/minimal/src/cmd/mod.rs: dispatches min policy hash
       - docs/reference/cli-min.md: documents min policy hash
+      - crates/minimal/src/cmd/policy_hash.rs (new): the body of min policy hash
       test: just test-one upol_policy_hash_prints_hash
       test: just test-one upol_policy_hash_flat_loadout
       test: just test-one upol_policy_hash_refuses_toml_path
-  produces: none
+  produces:
+    - crates/minimal/src/cmd/policy_hash.rs (entry point)
   consumes: none
   proof: Running min policy hash on a project directory prints one hash that a rule can pin.
   depends on:
@@ -1256,8 +1360,8 @@ None.
   observability: one log line for each upload, with the principal, the action, the resource and the outcome
   layers:
     - stage:
-      - crates/minimal/src/loadouts.rs: uploads the hashed bytes, with a symlink as its target text
-      - crates/boxes/src/client/handler.rs: stages from the hashed snapshot
+      - crates/minimal/src/loadouts.rs: the upload of the hashed bytes (UPOL-170, UPOL-178)
+      - crates/boxes/src/client/handler.rs: the staging from the hashed snapshot (UPOL-170)
       test: just test-one upol_staged_files_match_gated_hash
       test: just test-one upol_staged_symlink_is_target_text
   produces: none
@@ -1278,7 +1382,7 @@ None.
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: a case that pins a rule, edits a file and sees the question again
+      - crates/minimal/tests/cli.rs: the end-to-end case for pinned rules
       test: just test-one upol_s2_end_to_end
   produces: none
   consumes: none
@@ -1293,7 +1397,7 @@ None.
   kind: task
   covers: UPOL-053, UPOL-054, UPOL-055
   size: L
-  est: 300 code, 210 tests
+  est: 300 code, 240 tests
   executor: agent
   difficulty: needs care
   model: strongest
@@ -1301,12 +1405,13 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - gate:
-      - crates/boxes/src/client/handler.rs: decides a coexist request for each principal once a read request is Allowed
-      - crates/boxes/src/client/composer.rs: lists the project, each loadout and each non-default package
+      - crates/boxes/src/client/handler.rs: the coexist requests (UPOL-053, UPOL-054)
+      - crates/boxes/src/client/composer.rs: the list of principals (UPOL-053)
       - crates/user-policy/src/entities.rs: adds the coexist actions to the request builder
       test: just test-one upol_coexist_requests_for_every_principal
       test: just test-one upol_coexist_all_allowed
       test: just test-one upol_coexist_denied_fails
+      test: just test-one upol_coexist_refusal_exit_5_names_item
   produces: none
   consumes: none
   proof: A host file enters the box only when every principal in it allows the coexist request.
@@ -1316,8 +1421,8 @@ None.
   slice: S3
   kind: task
   covers: UPOL-056, UPOL-151
-  size: M
-  est: 200 code, 140 tests
+  size: L
+  est: 200 code, 300 tests
   executor: agent
   difficulty: needs care
   model: standard
@@ -1325,10 +1430,13 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - prompting:
-      - crates/minimal/src/prompt.rs: asks about an Undecided coexist request and names the principal
-      - crates/boxes/src/client/handler.rs: leaves the item out when a coexist request is Ignored and none is Denied
+      - crates/minimal/src/prompt.rs: the coexist question (UPOL-056)
+      - crates/boxes/src/client/handler.rs: the Ignored coexist request (UPOL-151)
       test: just test-one upol_coexist_prompt_names_principal
       test: just test-one upol_coexist_ignored_leaves_item_out
+      test: just test-one upol_coexist_undecided_with_ignored_no_prompt
+      test: just test-one upol_coexist_ignored_with_denied_fails
+      test: just test-one upol_coexist_undecided_with_denied_no_prompt
   produces: none
   consumes: none
   proof: A principal that ignores the item leaves it out of the box, and the box still starts.
@@ -1347,7 +1455,7 @@ None.
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: a case with a loadout that denies coexistence with a host file
+      - crates/minimal/tests/cli.rs: the end-to-end case for coexist
       test: just test-one upol_s3_end_to_end
   produces: none
   consumes: none
@@ -1368,9 +1476,9 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - packages:
-      - crates/user-policy/src/entities.rs: adds Package entities from the upstream url and package name
-      - crates/boxes/src/daemon/composer.rs: sends min every package from a non-default upstream with its locked commit
-      - crates/boxes/src/client/handler.rs: decides an installPackage request for each listed package and each dependency
+      - crates/user-policy/src/entities.rs: Package entities (UPOL-057)
+      - crates/boxes/src/daemon/composer.rs: the package list sent to min (UPOL-058)
+      - crates/boxes/src/client/handler.rs: the installPackage requests (UPOL-060, UPOL-061)
       test: just test-one upol_package_entity
       test: just test-one upol_daemon_names_non_default_packages
       test: just test-one upol_default_upstream_makes_no_request
@@ -1396,8 +1504,8 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - packages:
-      - crates/boxes/src/client/handler.rs: leaves out an ignored package, or exits when another package depends on it
-      - crates/minimal/src/prompt.rs: asks about a package and writes a rule pinned to its locked commit
+      - crates/boxes/src/client/handler.rs: an Ignored package (UPOL-063, UPOL-180)
+      - crates/minimal/src/prompt.rs: the package question and its pinned rule (UPOL-160 to UPOL-162)
       test: just test-one upol_install_ignored_left_out
       test: just test-one upol_install_ignored_dependency_fails
       test: just test-one upol_package_prompt_shows_locked_commit
@@ -1421,7 +1529,7 @@ None.
   observability: one log line for each printed rule
   layers:
     - prompt:
-      - crates/minimal/src/prompt.rs: asks about a package only with the request prompt, and prints a rule that pins the locked commit
+      - crates/minimal/src/prompt.rs: the package prompt and printed rule (UPOL-103, UPOL-181)
       test: just test-one upol_no_trust_prompt_for_packages
       test: just test-one upol_printed_install_rule_pins_commits
   produces: none
@@ -1442,7 +1550,7 @@ None.
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: a case with a package from a second upstream
+      - crates/minimal/tests/cli.rs: the end-to-end case for package decisions
       test: just test-one upol_s4_end_to_end
   produces: none
   consumes: none
@@ -1464,9 +1572,9 @@ None.
   observability: one log line for each refused hook declaration, with the file and the hook name
   layers:
     - parse:
-      - crates/boxes/src/core/lifecyclehook.rs: refuses a hook with no name or a repeated name, with exit 3
-      - crates/boxes/src/core/hooks.rs: carries the hook name into the request
-      - docs/reference/loadouts.md: shows the required name key
+      - crates/boxes/src/core/lifecyclehook.rs: the hook name checks (UPOL-064, UPOL-065)
+      - crates/boxes/src/core/hooks.rs: the hook name in the request (UPOL-068)
+      - docs/reference/loadouts.md: the required name key (UPOL-066)
       test: just test-one upol_hook_without_name_fails
       test: just test-one upol_duplicate_hook_name_fails
       test: just test-one upol_docs_show_hook_name
@@ -1490,9 +1598,9 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - hooks:
-      - crates/boxes/src/client/handler.rs: gate_pending_hooks decides one executeLifecycleHook request for each hook and event
-      - crates/boxes/src/wire/policy.rs: the hook verdict has one entry for each event
-      - crates/minimald/src/box_manager/handle.rs: runs a hook for an event only when its outcome is Allowed
+      - crates/boxes/src/client/handler.rs: gate_pending_hooks (UPOL-068, UPOL-069)
+      - crates/boxes/src/wire/policy.rs: the hook verdict (UPOL-070)
+      - crates/minimald/src/box_manager/handle.rs: the hook run (UPOL-071)
       test: just test-one upol_hook_request_per_event
       test: just test-one upol_later_hook_events_use_activation_outcome
       test: just test-one upol_hook_verdict_per_event
@@ -1517,8 +1625,8 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - prompt:
-      - crates/minimal/src/prompt.rs: asks once for each principal with Undecided hooks, and writes one rule for each listed hook and event
-      - docs/specs/11-spec-lifecycle-hooks/11-spec-lifecycle-hooks.md: states that the user policy decides every hook
+      - crates/minimal/src/prompt.rs: the hook question and its rules (UPOL-074, UPOL-075)
+      - docs/specs/11-spec-lifecycle-hooks/11-spec-lifecycle-hooks.md: the amended User policy section (UPOL-175)
       test: just test-one upol_hook_prompt_once_per_principal
       test: just test-one upol_hook_permanent_answer_rule_per_hook
       test: just test-one upol_specs_10_11_follow_policy
@@ -1540,7 +1648,7 @@ None.
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: a case with an approved, an ignored and an unapproved hook
+      - crates/minimal/tests/cli.rs: the end-to-end case for hook decisions
       test: just test-one upol_s5_end_to_end
   produces: none
   consumes: none
@@ -1562,8 +1670,8 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - prompt:
-      - crates/minimal/src/prompt.rs: asks for the scope, adds a sha256 pin and the box name, and offers no rule wider than the request
-      - crates/user-policy/src/rules.rs (new): finds a rule that nearly matches an Undecided request except for its pin
+      - crates/minimal/src/prompt.rs: the scope question, the pin and the request prompt (UPOL-087, UPOL-089, UPOL-090, UPOL-092)
+      - crates/user-policy/src/rules.rs (new): the near-match search (UPOL-093, UPOL-094)
       - crates/user-policy/src/lib.rs: declares the rules module
       test: just test-one upol_permanent_answer_pins_hash
       test: just test-one upol_permanent_answer_scope_question
@@ -1590,8 +1698,8 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - trust:
-      - crates/minimal/src/prompt.rs: asks about the principal before the request, with three choices
-      - crates/user-policy/src/rules.rs: writes permit(principal == <principal>, action, resource) with an id
+      - crates/minimal/src/prompt.rs: the trust question (UPOL-095 to UPOL-098)
+      - crates/user-policy/src/rules.rs: the trust rule (UPOL-099, UPOL-100)
       test: just test-one upol_trust_prompt_for_new_principal
       test: just test-one upol_trust_prompt_for_changed_principal
       test: just test-one upol_trust_prompt_project_scope
@@ -1616,8 +1724,8 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - trust:
-      - crates/minimal/src/prompt.rs: continues with request prompts when the user picks no blanket approval, and decides again under the new rule
-      - crates/user-policy/src/rules.rs: finds and replaces a stale pinned trust rule with the same scope
+      - crates/minimal/src/prompt.rs: the follow-up after a trust answer (UPOL-101, UPOL-105)
+      - crates/user-policy/src/rules.rs: the stale trust rule (UPOL-102)
       test: just test-one upol_no_blanket_approval_continues
       test: just test-one upol_stale_trust_rule_replaced
       test: just test-one upol_trust_prompt_states_effect
@@ -1640,8 +1748,8 @@ None.
   observability: one log line for each refused request
   layers:
     - print:
-      - crates/minimal/src/prompt.rs: limits a printed project rule to the box, and gives each rule a cli- id with the UTC time
-      - crates/minimal/src/dash/app.rs: refuses an Undecided request with a one-line error and asks nothing
+      - crates/minimal/src/prompt.rs: the printed rule scope and ids (UPOL-109, UPOL-110)
+      - crates/minimal/src/dash/app.rs: the dashboard refusal (UPOL-111)
       test: just test-one upol_printed_rule_box_limited
       test: just test-one upol_printed_rule_ids_unique
       test: just test-one upol_dash_refuses_undecided
@@ -1663,7 +1771,7 @@ None.
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: cases for a permanent answer, a trust answer and a headless refusal
+      - crates/minimal/tests/cli.rs: the end-to-end cases for prompts and trust
       test: just test-one upol_s6_end_to_end
   produces: none
   consumes: none
@@ -1686,8 +1794,8 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - entities:
-      - crates/user-policy/src/entities.rs: adds Loadout entities with path, sha256, packages, name and a tag for each variable
-      - crates/minimal/src/loadouts.rs: passes the canonical root of a directory or flat loadout
+      - crates/user-policy/src/entities.rs: Loadout entities (UPOL-015, UPOL-019, UPOL-021)
+      - crates/minimal/src/loadouts.rs: the loadout root (UPOL-015, UPOL-016)
       test: just test-one upol_loadout_entity_id
       test: just test-one upol_flat_loadout_entity_id
       test: just test-one upol_loadout_attributes
@@ -1701,25 +1809,22 @@ None.
 ### T35 — Decide every loadout through the policy
   slice: S7
   kind: task
-  covers: UPOL-076, UPOL-077, UPOL-078, UPOL-079, UPOL-080, UPOL-081
+  covers: UPOL-076, UPOL-077, UPOL-078, UPOL-079
   size: L
-  est: 260 code, 420 tests
+  est: 200 code, 300 tests
   executor: agent
   difficulty: needs care
   model: strongest
-  diagnostics: the orientation banner shows without a request when no loadout is selected
+  diagnostics: a refused loadout request names the loadout, the request and the rule
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - reading:
-      - crates/minimal/src/loadouts.rs: reads loadouts only from <config>/minimal/loadouts and decides all of their requests
-      - crates/boxes/src/core/loadout.rs: composes no built-in loadout
-      - docs/reference/user-policy.md: shows the loadout trust rule with and without a sha256 pin
+      - crates/minimal/src/loadouts.rs: the loadout directory and requests (UPOL-076, UPOL-077)
+      - docs/reference/user-policy.md: the loadout trust rule examples (UPOL-079)
       test: just test-one upol_one_loadouts_directory
       test: just test-one upol_no_loadout_skips_gate
       test: just test-one upol_loadout_trust_rule
       test: just test-one upol_docs_show_trust_rule
-      test: just test-one upol_no_builtin_loadout
-      test: just test-one upol_banner_without_loadout
   produces: none
   consumes: none
   proof: A rule that permits a loadout allows every request that the loadout makes.
@@ -1728,9 +1833,9 @@ None.
 ### T36 — Keep the banner and the prompt with no built-in loadout
   slice: S7
   kind: task
-  covers: UPOL-082, UPOL-083, UPOL-084
-  size: M
-  est: 160 code, 210 tests
+  covers: UPOL-080, UPOL-081, UPOL-082, UPOL-083, UPOL-084
+  size: L
+  est: 240 code, 330 tests
   executor: agent
   difficulty: routine
   model: standard
@@ -1738,11 +1843,14 @@ None.
   observability: one log line when the banner is shown, with the box entry name
   layers:
     - banner:
-      - crates/minimal/src/loadouts.rs: leaves default (built-in) out of MINIMAL_LOADOUTS and the banner
-      - crates/boxes/src/core/loadout.rs: uses PS1 and PROMPT_COMMAND from a loadout when its request is Allowed
+      - crates/minimal/src/loadouts.rs: the built-in loadout in MINIMAL_LOADOUTS and the banner (UPOL-082)
+      - crates/boxes/src/core/loadout.rs: PS1 and PROMPT_COMMAND (UPOL-083)
+      - crates/boxes/src/core/loadout.rs: the built-in loadout (UPOL-080)
       test: just test-one upol_no_builtin_in_loadouts_env
       test: just test-one upol_loadout_prompt_override
       test: just test-one upol_empty_project_no_input_succeeds
+      test: just test-one upol_no_builtin_loadout
+      test: just test-one upol_banner_without_loadout
   produces: none
   consumes: none
   proof: A box with no loadout shows the banner and the prompt, and min asks nothing.
@@ -1761,7 +1869,7 @@ None.
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: cases for a trusted loadout and a box with no loadout
+      - crates/minimal/tests/cli.rs: the end-to-end cases for loadout trust
       test: just test-one upol_s7_end_to_end
   produces: none
   consumes: none
@@ -1783,10 +1891,14 @@ None.
   observability: one log line for each verdict sent, with the count of Ignored items
   layers:
     - record:
-      - crates/boxes/src/wire/policy.rs: each verdict carries what decided it
-      - crates/boxes/src/core/record.rs: keeps each Ignored item with its principal, resource and deciding rule
-      - crates/minimal/src/cmd/boxes/show.rs: lists the Ignored items in a user-policy section
-      - docs/specs/29-spec-box-local-first/29-spec-box-local-first.md: states that the box record lists the Ignored items
+      - crates/boxes/src/wire/policy.rs: the verdict content (UPOL-113)
+      - crates/boxes/src/core/record.rs: the Ignored items in the record (UPOL-115)
+      - crates/minimal/src/cmd/boxes/show.rs: the user-policy section (UPOL-116)
+      - docs/specs/29-spec-box-local-first/29-spec-box-local-first.md: the box record (UPOL-117)
+      - crates/boxes/src/wire/request.rs: follows the changed verdict type
+      - crates/boxes/tests/client_flow2.rs: fixtures follow the changed verdict type
+      - crates/minimald/src/box_manager/tests.rs: fixtures follow the changed verdict type
+      - crates/minimal/src/tests.rs: fixtures follow the changed verdict type
       test: just test-one upol_verdict_carries_rule_id
       test: just test-one upol_ignored_loadout_item_sent_without_value
       test: just test-one upol_box_record_keeps_ignored_items
@@ -1802,8 +1914,8 @@ None.
   slice: S8
   kind: task
   covers: UPOL-174, UPOL-176
-  size: M
-  est: 240 code, 140 tests
+  size: L
+  est: 240 code, 360 tests
   executor: agent
   difficulty: needs care
   model: standard
@@ -1811,13 +1923,17 @@ None.
   observability: one log line for each refusal, with the item kind and name
   layers:
     - daemon:
-      - crates/boxes/src/daemon/composer.rs: refuses to activate a box when the verdict omits an item it declares, or names a different commit
-      - crates/boxes/src/client/handler.rs: returns one entry for each hook, package, patch file and mounted host path the daemon names, with the kind and mode of a mounted path
+      - crates/boxes/src/daemon/composer.rs: the verdict check (UPOL-174, UPOL-176)
+      - crates/boxes/src/client/handler.rs: the verdict entries (UPOL-174, UPOL-176)
       test: just test-one upol_box_verdict_fails_closed
       test: just test-one upol_box_verdict_covers_every_item
+      test: just test-one upol_box_verdict_kind_or_mode_mismatch_refused
+      test: just test-one upol_box_verdict_commit_mismatch_refused
+      test: just test-one upol_daemon_checks_verdict_before_applying
+      test (deferred: kani): just test-one kani_box_verdict_fails_closed
   produces: none
   consumes: none
-  proof: The daemon refuses a box whose verdict leaves out a hook, a package, a patch file or a mounted host path.
+  proof: The daemon refuses a box whose verdict leaves out a hook, a package or a patch file.
   depends on:
     - blocked by T38
 ### T40 — Prove the verdict end to end
@@ -1833,7 +1949,7 @@ None.
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: a case that ignores an item and reads it back in min box show
+      - crates/minimal/tests/cli.rs: the end-to-end case for the verdict
       test: just test-one upol_s8_end_to_end
   produces: none
   consumes: none
@@ -1841,37 +1957,12 @@ None.
   depends on:
     - blocked by T38
     - blocked by T39
-### T41 — Start every box through one gate
-  slice: S9
-  kind: task
-  covers: UPOL-136, UPOL-137
-  size: L
-  est: 220 code, 300 tests
-  executor: agent
-  difficulty: needs care
-  model: strongest
-  diagnostics: a refusal from inside a box names the item that needs the host and the command to run on the host
-  observability: one log line for each decision, with the principal, the action, the resource and the outcome
-  layers:
-    - start:
-      - crates/minimal/src/task.rs: starts the box of min task run through the same gate as every other command that starts a box, and drops the gate of its own; accepts --no-prompt
-      - crates/mip/src/cmd_run.rs: refuses an in-box run of a box that inherits a host value or declares a patch that mounts a host path, with exit 2
-      test: just test-one upol_in_box_run_refuses_host_items
-      test: just test-one upol_every_box_command_accepts_no_prompt
-  produces: none
-  consumes: none
-  proof: Run min task run under a policy with no rule for a host variable and with the --no-prompt flag, and see the same refusal that min box create prints.
-  depends on:
-    - blocked by T12
-    - blocked by T20
-    - blocked by T24
-    - blocked by T40
 ### T42 — Decide the read-only host paths that a box mounts
   slice: S9
   kind: task
   covers: UPOL-138, UPOL-140, UPOL-158, UPOL-159, UPOL-163, UPOL-166
   size: L
-  est: 300 code, 420 tests
+  est: 340 code, 540 tests
   executor: agent
   difficulty: needs care
   model: strongest
@@ -1880,15 +1971,20 @@ None.
   layers:
     - mounts:
       - crates/minimal/src/lib.rs: declares the box_mounts module
-      - crates/minimal/src/box_mounts.rs (new): decides a readHostFile request for a read-only patch that mounts a host path and for each file under a directory, for any box that declares one; a path under ~/ makes none
-      - crates/minimald/src/exec/process.rs: mounts only the patches that the verdict allows, with the same kind and mode
-      - docs/reference/user-policy.md: describes the writeBoxFile gate on the path where each patch is placed
+      - crates/minimal/src/box_mounts.rs (new): the read-only patch requests (UPOL-138, UPOL-158, UPOL-159, UPOL-166)
+      - crates/minimald/src/env.rs: where the daemon mounts a patch (UPOL-138, UPOL-163)
+      - crates/boxes/src/client/handler.rs: the verdict entries for mounted host paths (UPOL-174)
+      - crates/boxes/src/daemon/composer.rs: the verdict check covers mounted host paths (UPOL-174)
+      - docs/reference/user-policy.md: the writeBoxFile gate description (UPOL-166)
       test: just test-one upol_mounted_patch_read_request
       test: just test-one upol_mounted_home_patch_no_request
       test: just test-one upol_mounted_patch_dir_descendant_requests
       test: just test-one upol_mounted_patch_dir_descendant_denied
       test: just test-one upol_mounted_patch_dir_only_allowed_files
       test: just test-one upol_reference_describes_write_box_file
+      test: just test-one upol_box_verdict_covers_mounted_paths
+      test: just test-one upol_mounted_file_added_after_decision_unreadable
+      test: just test-one upol_mounted_patch_ro_write_box_file_request
   produces:
     - crates/minimal/src/box_mounts.rs
   consumes: none
@@ -1898,9 +1994,9 @@ None.
 ### T43 — Decide the read-write host paths that a box mounts
   slice: S9
   kind: task
-  covers: UPOL-139, UPOL-157, UPOL-172, UPOL-173, UPOL-177, UPOL-179
+  covers: UPOL-139, UPOL-157, UPOL-172
   size: L
-  est: 320 code, 420 tests
+  est: 320 code, 300 tests
   executor: agent
   difficulty: needs care
   model: strongest
@@ -1908,11 +2004,39 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - mounts:
-      - crates/minimal/src/box_mounts.rs: decides read and write requests for a read-write patch, and answers the daemon when a process in the box creates a file under it, so a file is created only at an allowed path
-      - crates/boxes/src/wire/policy.rs: the verdict for a mounted file carries the canonical path, the device and the inode
+      - crates/minimal/src/box_mounts.rs: the read-write patch requests (UPOL-139, UPOL-157, UPOL-172)
       test: just test-one upol_mounted_patch_read_write_requests
       test: just test-one upol_mounted_patch_write_box_file_request
       test: just test-one upol_mounted_patch_rw_dir_descendant_requests
+  produces: none
+  consumes:
+    - crates/minimal/src/box_mounts.rs
+  proof: A box with a read-write mounted host path is refused until the policy allows its reads and its writes.
+  depends on:
+    - blocked by T42
+### T78 — Hold a create under a read-write mount until min answers
+  slice: S9
+  kind: task
+  covers: UPOL-173, UPOL-177, UPOL-179
+  size: L
+  est: 320 code, 420 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: a refusal names the path and says whether min did not answer or the path changed
+  observability: one log line for each answer min gives the daemon, with the path and the outcome
+  layers:
+    - hold:
+      - crates/minimal/src/box_mounts.rs: the answer for a create (UPOL-173)
+      - crates/boxes/src/wire/policy.rs: the verdict for a mounted file (UPOL-177, UPOL-179)
+      - crates/minimald/src/env.rs: the held create and the opened path check (UPOL-173, UPOL-177, UPOL-179)
+      - crates/boxes/src/wire/request.rs: follows the changed verdict type
+      - crates/boxes/tests/client_flow2.rs: fixtures follow the changed verdict type
+      - crates/minimald/src/box_manager/tests.rs: fixtures follow the changed verdict type
+      - crates/minimal/src/tests.rs: fixtures follow the changed verdict type
+      test: just test-one upol_mounted_create_held_until_answer
+      test: just test-one upol_mounted_create_refused_without_answer
+      test: just test-one upol_mounted_swap_symlink_refused
       test: just test-one upol_mounted_patch_rw_dir_new_file_gated
       test: just test-one upol_mounted_patch_rw_dir_only_allowed_reads
       test: just test-one upol_mounted_file_bound_to_verdict_path
@@ -1921,6 +2045,7 @@ None.
     - crates/minimal/src/box_mounts.rs
   proof: A process in a box can create a file under a read-write mounted directory only where the policy allows.
   depends on:
+    - blocked by T43
     - blocked by T42
 ### T45 — Prove one start path and mounted host paths end to end
   slice: S9
@@ -1935,7 +2060,7 @@ None.
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: cases that run min task run with a variable and a mounted path, and a session box with the same settings, and compare the decisions
+      - crates/minimal/tests/cli.rs: the end-to-end cases for one start path and mounted host paths
       test: just test-one upol_s9_end_to_end
   produces: none
   consumes: none
@@ -1944,35 +2069,7 @@ None.
     - blocked by T41
     - blocked by T42
     - blocked by T43
-### T46 — Convert a TOML policy to Cedar
-  slice: S10
-  kind: task
-  covers: UPOL-118, UPOL-119, UPOL-120, UPOL-121, UPOL-126, UPOL-169
-  size: L
-  est: 380 code, 420 tests
-  executor: agent
-  difficulty: needs care
-  model: strongest
-  diagnostics: the refusal when only the TOML file exists names the command to run, and an existing Cedar file is kept without --force
-  observability: one log line for each rule converted or left as a comment
-  layers:
-    - convert:
-      - crates/user-policy/src/convert.rs (new): converts allow, deny and ignore rules and globs into permit and forbid rules that match the schema
-      - crates/user-policy/src/lib.rs: declares the convert module
-      - crates/boxes/src/core/policy.rs: exposes the old TOML rules for conversion
-      - crates/minimal/src/cli.rs: adds the policy convert verb with -f and --force
-      test: just test-one upol_toml_without_cedar_refuses
-      test: just test-one upol_convert_writes_cedar_keeps_toml
-      test: just test-one upol_convert_glob_to_like
-      test: just test-one upol_convert_unconvertible_as_comment
-      test: just test-one upol_converted_policy_validates
-      test: just test-one upol_convert_refuses_to_replace
-  produces: none
-  consumes: none
-  proof: Running min policy convert on a TOML policy writes a Cedar file that min accepts.
-  depends on:
-    - blocked by T6
-    - blocked by T7
+    - blocked by T78
 ### T47 — Convert hook rules and mark an unreviewed file
   slice: S10
   kind: task
@@ -1986,14 +2083,15 @@ None.
   observability: one log line for each converted rule
   layers:
     - convert:
-      - crates/user-policy/src/convert.rs: converts [hooks] rules with an exact root or a root glob, prints the counts, and marks the file unreviewed when a rule cannot convert
-      - crates/minimal/src/cmd/boxes/create.rs: stops every box start while the unreviewed mark stays
+      - crates/user-policy/src/convert.rs: [hooks] conversion and the unreviewed mark (UPOL-124, UPOL-125, UPOL-164)
+      - crates/minimal/src/cmd/boxes/create.rs: the unreviewed mark check (UPOL-165)
       test: just test-one upol_convert_prints_counts
       test: just test-one upol_convert_rule_kinds
       test: just test-one upol_convert_hooks_exact_root
       test: just test-one upol_convert_hooks_root_glob
       test: just test-one upol_convert_marks_file_unreviewed
       test: just test-one upol_unreviewed_policy_refuses
+      test: just test-one upol_unreviewed_error_names_marker_removal
   produces: none
   consumes: none
   proof: A converted file with an unconvertible rule stops every box until the user reviews it.
@@ -2012,9 +2110,9 @@ None.
   observability: one log line when the default is written
   layers:
     - default:
-      - crates/user-policy/src/default_policy.cedar (new): the default policy: no permit, forbid rules for secret paths, ignore for .DS_Store, and commented examples
-      - crates/user-policy/src/lib.rs: writes the default when neither policy file exists
-      - crates/minimal/src/cmd/boxes/create.rs: keeps policy convert and policy hash usable when the file is invalid
+      - crates/user-policy/src/default_policy.cedar (new): the default policy (UPOL-128 to UPOL-131)
+      - crates/user-policy/src/lib.rs: the default policy write (UPOL-127)
+      - crates/minimal/src/cmd/boxes/create.rs: policy convert and policy hash with an invalid file (UPOL-150)
       test: just test-one upol_default_policy_written
       test: just test-one upol_default_policy_validates_no_permit
       test: just test-one upol_default_policy_forbids_secret_dirs
@@ -2039,7 +2137,7 @@ None.
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: cases for convert and for a first run with no policy file
+      - crates/minimal/tests/cli.rs: the end-to-end cases for convert and the default
       test: just test-one upol_s10_end_to_end
   produces: none
   consumes: none
@@ -2061,15 +2159,16 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - outcome:
-      - crates/user-policy/src/outcome.rs: accepts @effect("ask") on a forbid; ask beats ignore, and a plain forbid beats ask
-      - crates/minimal/src/prompt.rs: offers only allow once, ignore once, abort and deny permanently for an ask rule, and names the rule
-      - crates/minimal/src/cmd/boxes/create.rs: fails with exit 2 naming the ask rule when there is no prompt and prints no rule
+      - crates/user-policy/src/outcome.rs: the ask effect (UPOL-182, UPOL-183)
+      - crates/minimal/src/prompt.rs: the ask-rule prompt (UPOL-184, UPOL-185)
+      - crates/minimal/src/cmd/boxes/create.rs: the ask-rule refusal (UPOL-186, UPOL-187)
       test: just test-one upol_ask_effect_accepted
       test: just test-one upol_outcome_ask_beats_ignore
       test: just test-one upol_ask_rule_prompt_choices
       test: just test-one upol_ask_rule_prompt_names_rule
       test: just test-one upol_ask_rule_headless_fails_naming_rule
       test: just test-one upol_ask_rule_headless_prints_no_rule
+      test (deferred: kani): just test-one kani_ask_outcome_mapping_is_total
   produces: none
   consumes: none
   proof: A user writes an ask rule and is asked every time, with no way to allow it for good.
@@ -2091,26 +2190,57 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - credential:
-      - crates/user-policy/src/entities.rs: adds BoxCredential entities for a broker grant, a store item and a client_env value
-      - crates/minimal/src/credential_approval.rs: decides accessBoxCredential with the project as principal, after the check that the user holds the credential
-      - crates/minimal/src/mint.rs: mints a sealed member or sends a store reference only when every request is Allowed
+      - crates/user-policy/src/entities.rs: BoxCredential entities (UPOL-188)
+      - crates/minimal/src/credential_approval.rs: the accessBoxCredential request (UPOL-188, UPOL-189, UPOL-191)
+      - crates/minimal/src/mint.rs: the mint and the store reference (UPOL-227)
       test: just test-one upol_credential_entity_ids_and_attributes
       test: just test-one upol_credential_access_request_project_principal
       test: just test-one upol_client_env_credential_no_read_host_variable
       test: just test-one upol_missing_credential_refused_before_decision
       test: just test-one upol_ignored_credential_in_box_record
       test: just test-one upol_credential_minted_only_when_allowed
+      test: just test-one upol_principal_less_credential_still_requests
   produces: none
   consumes: none
   proof: A project that is not approved for a credential gets no credential in its box.
   depends on:
     - blocked by T50
+### T79 — Combine a credential decision with the organization's table
+  slice: S11
+  kind: task
+  covers: UPOL-234
+  size: L
+  est: 300 code, 540 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: a refusal names whether the user policy or the organization's table decided it
+  observability: one log line for each combined decision, with the user outcome, the organization's decision and the effective outcome
+  layers:
+    - combine:
+      - crates/minimal/src/credential_approval.rs: the effective outcome (UPOL-234)
+      - crates/client-config/src/credential_rules.rs: the organization's decision (UPOL-234)
+      test: just test-one upol_org_deny_gives_denied_over_user_allow
+      test: just test-one upol_org_ask_gives_undecided_over_user_allow
+      test: just test-one upol_org_allow_leaves_user_outcome
+      test: just test-one upol_org_allow_resolves_unmatched_undecided
+      test: just test-one upol_matching_ask_rule_stays_undecided_under_org_allow
+      test: just test-one upol_org_deny_over_ignored_credential
+      test: just test-one upol_org_default_is_a_vote
+      test: just test-one upol_credential_effective_outcome_consults_organization_table
+      test: just test-one upol_credential_minted_only_when_effective_allowed
+  produces: none
+  consumes:
+    - crates/minimal/src/credential_approval.rs
+  proof: A credential that the organization denies is not minted for a project that the user policy allows.
+  depends on:
+    - blocked by T51
 ### T52 — Decide the request and the coexist requests of an item together
   slice: S11
   kind: task
   covers: UPOL-195, UPOL-196, UPOL-197, UPOL-198, UPOL-199, UPOL-229
   size: L
-  est: 340 code, 420 tests
+  est: 340 code, 480 tests
   executor: agent
   difficulty: needs care
   model: strongest
@@ -2118,25 +2248,27 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - lifecycle:
-      - crates/boxes/src/client/handler.rs: decides a coexist request for each principal when a credential or network request is Allowed, and takes effect only when all are Allowed
-      - crates/minimal/src/prompt.rs: asks one question for the item and each Undecided request that it covers
+      - crates/boxes/src/client/handler.rs: the coexist requests of a credential or network item (UPOL-195 to UPOL-198)
+      - crates/minimal/src/prompt.rs: the combined question (UPOL-199, UPOL-229)
       test: just test-one upol_network_credential_coexist_requests_for_every_principal
       test: just test-one upol_network_credential_needs_request_and_coexist
       test: just test-one upol_network_credential_denied_names
       test: just test-one upol_network_credential_ignored_left_out
       test: just test-one upol_network_credential_prompt_names_principal_and_item
       test: just test-one upol_network_credential_one_prompt_per_item
+      test: just test-one upol_covered_request_treated_as_allowed_guard
+      test: just test-one upol_ask_rule_or_org_ask_restricts_choices
   produces: none
   consumes: none
   proof: One question approves an item for its request and for every principal that must coexist with it.
   depends on:
-    - blocked by T51
+    - blocked by T79
 ### T53 — Ask about a credential and combine with the organization table
   slice: S11
   kind: task
   covers: UPOL-192, UPOL-200, UPOL-234, UPOL-235
   size: L
-  est: 300 code, 280 tests
+  est: 200 code, 300 tests
   executor: agent
   difficulty: needs care
   model: strongest
@@ -2144,18 +2276,18 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - combine:
-      - crates/minimal/src/credential_approval.rs: consults the organization table when the user outcome is Undecided, and asks only when the combined decision is ask
-      - crates/client-config/src/credential_rules.rs: denies, then asks, then allows across the two sources
-      - crates/minimal/src/prompt.rs: says which project and which credential, and what an approval lets the code do; offers no permanent allow under an organization ask
+      - crates/minimal/src/credential_approval.rs: the organization table (UPOL-234, UPOL-235)
+      - crates/minimal/src/prompt.rs: the credential question (UPOL-192, UPOL-200, UPOL-235)
       test: just test-one upol_yes_flag_does_not_answer_credential_prompt
       test: just test-one upol_credential_prompt_states_project_credential_and_effect
-      test: just test-one upol_credential_effective_outcome_consults_organization_table
+      test: just test-one upol_yes_flag_org_ask_fails
+      test: just test-one upol_yes_flag_undecided_coexist_on_credential_fails
       test: just test-one upol_organization_ask_prompt_choices
   produces: none
   consumes: none
   proof: A credential that the organization allows needs no question, and one that it asks about cannot be allowed for good.
   depends on:
-    - blocked by T51
+    - blocked by T79
 ### T54 — Convert credential rules to Cedar
   slice: S11
   kind: task
@@ -2169,7 +2301,7 @@ None.
   observability: one log line for each converted credential rule
   layers:
     - convert:
-      - crates/user-policy/src/convert.rs: writes accessBoxCredential rules for a [credential-rules] table, and a comment for each unspecified default
+      - crates/user-policy/src/convert.rs: the [credential-rules] conversion (UPOL-219 to UPOL-221)
       - crates/client-config/src/credential_rules.rs: exposes the rules for conversion
       test: just test-one upol_convert_credential_rule_with_project
       test: just test-one upol_convert_credential_rule_without_project
@@ -2192,7 +2324,7 @@ None.
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: cases for an ask rule, an approved credential and an organization allow
+      - crates/minimal/tests/cli.rs: the end-to-end cases for ask rules and credentials
       test: just test-one upol_s11_end_to_end
   produces: none
   consumes: none
@@ -2203,12 +2335,13 @@ None.
     - blocked by T52
     - blocked by T53
     - blocked by T54
+    - blocked by T79
 ### T56 — Decide egress hosts and subnets
   slice: S12
   kind: task
   covers: UPOL-201, UPOL-202, UPOL-203, UPOL-204, UPOL-205, UPOL-206
   size: L
-  est: 340 code, 420 tests
+  est: 380 code, 480 tests
   executor: agent
   difficulty: needs care
   model: strongest
@@ -2216,16 +2349,20 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - egress:
-      - crates/user-policy/src/entities.rs: adds BoxEgress entities for a host and a subnet, with kind and value
-      - crates/mfile/src/expand.rs: decides a setBoxEgress request for each added host, and none for a flag, [upstream] or a default
-      - crates/boxes/src/core/egress.rs: keeps an Ignored host in the expanded spec and marks it Ignored in the verdict, and keeps the service credential
+      - crates/user-policy/src/entities.rs: BoxEgress entities (UPOL-201)
+      - crates/mfile/src/expand.rs: the report of each added host (UPOL-201, UPOL-206)
+      - crates/minimal/src/box_network.rs (new): decides the egress requests (UPOL-201 to UPOL-206)
+      - crates/minimal/src/lib.rs: declares the box_network module
+      - crates/boxes/src/core/egress.rs: the Ignored host in the expanded spec (UPOL-204, UPOL-205)
       test: just test-one upol_egress_entity_ids_and_attributes
       test: just test-one upol_egress_item_set_request
       test: just test-one upol_service_host_set_request
       test: just test-one upol_loadout_egress_decided_before_start
       test: just test-one upol_ignored_service_host_leaves_rest
       test: just test-one upol_principal_less_values_make_no_request
-  produces: none
+      test: just test-one upol_ignored_subnet_stays_declared
+  produces:
+    - crates/minimal/src/box_network.rs
   consumes: none
   proof: A project that opens egress to a host is asked, and an ignored host leaves the rest of its service in place.
   depends on:
@@ -2236,7 +2373,7 @@ None.
   kind: task
   covers: UPOL-207, UPOL-208, UPOL-209, UPOL-210, UPOL-211, UPOL-212
   size: L
-  est: 300 code, 420 tests
+  est: 340 code, 480 tests
   executor: agent
   difficulty: needs care
   model: strongest
@@ -2244,26 +2381,31 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - network:
-      - crates/user-policy/src/entities.rs: adds BoxIngress and BoxNetworkMode entities
-      - crates/mfile/src/expand.rs: decides setBoxIngress for a mapping and a dynamic range, and setBoxNetworkMode for host_ip only
+      - crates/user-policy/src/entities.rs: BoxIngress and BoxNetworkMode entities (UPOL-207, UPOL-210)
+      - crates/mfile/src/expand.rs: the report of ingress mappings, ranges and the network mode (UPOL-207 to UPOL-212)
+      - crates/minimal/src/box_network.rs: the ingress and network mode requests (UPOL-207 to UPOL-212)
       test: just test-one upol_ingress_entity_ids_and_attributes
       test: just test-one upol_ingress_mapping_set_request
       test: just test-one upol_ingress_dynamic_range_set_request
       test: just test-one upol_network_mode_entity
       test: just test-one upol_host_ip_mode_set_request
       test: just test-one upol_narrower_modes_make_no_request
+      test: just test-one upol_principal_less_ingress_makes_no_request
+      test: just test-one upol_ignored_ingress_and_mode_stay_declared
   produces: none
-  consumes: none
+  consumes:
+    - crates/minimal/src/box_network.rs
   proof: A project that publishes a port or shares the host network is asked first.
   depends on:
     - blocked by T45
     - blocked by T55
+    - blocked by T56
 ### T58 — Decide the CA certificates a box trusts
   slice: S12
   kind: task
-  covers: UPOL-213, UPOL-214, UPOL-215, UPOL-216, UPOL-228
+  covers: UPOL-213, UPOL-214, UPOL-215, UPOL-228
   size: L
-  est: 260 code, 350 tests
+  est: 260 code, 420 tests
   executor: agent
   difficulty: needs care
   model: strongest
@@ -2271,12 +2413,13 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - certs:
-      - crates/user-policy/src/entities.rs: adds BoxCertificate entities by SHA-256 fingerprint
-      - crates/minimal/src/trusted_cas.rs: decides setBoxCertificate for each entry, and a readHostFile request first for a file source
+      - crates/user-policy/src/entities.rs: BoxCertificate entities (UPOL-213)
+      - crates/minimal/src/trusted_cas.rs: the setBoxCertificate request and the file source request (UPOL-214, UPOL-215, UPOL-228)
       test: just test-one upol_certificate_entity_and_attributes
       test: just test-one upol_trusted_ca_set_request
       test: just test-one upol_trusted_ca_file_read_request
-      test: just test-one upol_ignored_network_items_in_verdict_and_record
+      test: just test-one upol_principal_less_certificate_makes_no_request
+      test: just test-one upol_ignored_certificate_stays_declared
       test: just test-one upol_trusted_ca_keychain_and_pem_make_no_extra_request
   produces: none
   consumes: none
@@ -2284,12 +2427,13 @@ None.
   depends on:
     - blocked by T45
     - blocked by T55
+    - blocked by T57
 ### T59 — Send network and certificate verdicts to the daemon
   slice: S12
   kind: task
-  covers: UPOL-217, UPOL-218
-  size: M
-  est: 240 code, 140 tests
+  covers: UPOL-216, UPOL-217, UPOL-218
+  size: L
+  est: 280 code, 420 tests
   executor: agent
   difficulty: needs care
   model: standard
@@ -2297,10 +2441,19 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - verdict:
-      - crates/boxes/src/wire/policy.rs: one verdict entry for each egress item, ingress item, network mode and certificate
-      - crates/boxes/src/daemon/composer.rs: refuses a box whose verdict has no entry for a declared item
+      - crates/boxes/src/wire/policy.rs: the network and certificate verdict entries (UPOL-217)
+      - crates/boxes/src/daemon/composer.rs: the verdict check (UPOL-218)
+      - crates/boxes/src/core/record.rs: the Ignored network items (UPOL-216)
+      - crates/boxes/src/wire/request.rs: follows the changed verdict type
+      - crates/boxes/tests/client_flow2.rs: fixtures follow the changed verdict type
+      - crates/minimald/src/box_manager/tests.rs: fixtures follow the changed verdict type
+      - crates/minimal/src/tests.rs: fixtures follow the changed verdict type
       test: just test-one upol_verdict_covers_network_and_certificate_items
       test: just test-one upol_network_verdict_fails_closed
+      test: just test-one upol_ignored_network_items_in_verdict_and_record
+      test: just test-one upol_network_verdict_fails_closed_ingress
+      test: just test-one upol_network_verdict_fails_closed_mode
+      test: just test-one upol_network_verdict_fails_closed_certificate
   produces: none
   consumes: none
   proof: The daemon refuses a box that declares an egress item the verdict did not name.
@@ -2321,9 +2474,9 @@ None.
   observability: none: the examples and the pages add no behaviour at run time
   layers:
     - docs:
-      - crates/user-policy/src/default_policy.cedar: adds commented examples for credentials, egress, ingress and host_ip
-      - docs/reference/user-policy.md: describes the new actions, resources and the ask annotation, and warns that only the fingerprint identifies a certificate
-      - docs/specs/28-spec-box-cli/28-spec-box-cli.md: states the --yes and --no-prompt flags on box start, box run and session start
+      - crates/user-policy/src/default_policy.cedar: the commented examples (UPOL-222)
+      - docs/reference/user-policy.md: the new actions, resources and ask annotation (UPOL-223)
+      - docs/specs/28-spec-box-cli/28-spec-box-cli.md: the --yes and --no-prompt flags (UPOL-237)
       test: just test-one upol_default_policy_network_credential_examples
       test: just test-one upol_reference_describes_network_credential_actions
       test: just test-one upol_release_notes_state_network_approvals
@@ -2333,12 +2486,13 @@ None.
   proof: A new install has commented examples of a credential rule and a network rule, and the reference page names the new actions.
   depends on:
     - blocked by T59
+    - blocked by T61
 ### T61 — Let --yes answer network requests once
   slice: S12
   kind: task
   covers: UPOL-230, UPOL-231, UPOL-232, UPOL-233
-  size: M
-  est: 200 code, 280 tests
+  size: L
+  est: 200 code, 300 tests
   executor: agent
   difficulty: needs care
   model: standard
@@ -2346,12 +2500,13 @@ None.
   observability: one log line for each decision, with the principal, the action, the resource and the outcome
   layers:
     - yes:
-      - crates/minimal/src/prompt.rs: with --yes, answers an Undecided egress, ingress, mode or certificate request as allow once, skips the trust prompt, and writes no rule
-      - crates/minimal/src/cmd/boxes/create.rs: fails with exit 2 for an ask rule, and lets --no-prompt win
+      - crates/minimal/src/prompt.rs: the --yes answer (UPOL-230 to UPOL-232)
+      - crates/minimal/src/cmd/boxes/create.rs: the ask rule and --no-prompt under --yes (UPOL-231, UPOL-233)
       test: just test-one upol_yes_flag_answers_network_prompts_once
       test: just test-one upol_yes_flag_does_not_answer_ask_rule
       test: just test-one upol_yes_flag_skips_trust_prompt
       test: just test-one upol_no_prompt_overrides_yes_flag
+      test: just test-one upol_yes_flag_undecided_coexist_request_fails
   produces: none
   consumes: none
   proof: A script that passes --yes opens a host in the box once and writes no rule.
@@ -2370,7 +2525,7 @@ None.
   observability: the case reads the decision log lines
   layers:
     - e2e:
-      - crates/minimal/tests/cli.rs: cases for egress, ingress, host_ip, a certificate and --yes
+      - crates/minimal/tests/cli.rs: the end-to-end cases for network and certificates
       test: just test-one upol_s12_end_to_end
   produces: none
   consumes: none
@@ -2388,7 +2543,7 @@ None.
   kind: task
   covers: UPOL-236
   size: M
-  est: 80 code, 120 tests
+  est: 100 code, 240 tests
   executor: agent
   difficulty: routine
   model: standard
@@ -2396,8 +2551,10 @@ None.
   observability: none: the prompt text adds no behaviour at run time
   layers:
     - prompt:
-      - crates/minimal/src/prompt.rs: when the question is about a certificate, a subnet that covers every address or the host_ip mode, the prompt says what an approval lets the box do. It says that the holder of the certificate's key can pass for any site to code in the box, that the box can reach every address, or that the box shares the host's network. It prints on the question, only while min runs interactively, and the test pins the exact text.
+      - crates/minimal/src/prompt.rs: the approval text for a certificate, a subnet that covers every address and the host_ip mode (UPOL-236). It says that the holder of the certificate's key can pass for any site to code in the box, that the box can reach every address, or that the box shares the host's network. The test pins the exact text.
       test: just test-one upol_prompt_states_what_certificate_subnet_and_host_ip_allow
+      test: just test-one upol_prompt_narrow_subnet_has_no_warning
+      test: just test-one upol_prompt_ipv6_wide_subnet_warns
   produces: none
   consumes: none
   proof: A question about a CA certificate, about every address or about the host network says what an approval lets the box do.
@@ -2410,7 +2567,7 @@ None.
   kind: task
   covers: UPOL-238
   size: L
-  est: 300 code, 360 tests
+  est: 300 code, 420 tests
   executor: agent
   difficulty: needs care
   model: strongest
@@ -2418,16 +2575,62 @@ None.
   observability: one log line for each decision at restart, with the principal, the action, the resource and the outcome
   layers:
     - lifecycle:
-      - crates/minimal/src/cmd/boxes/lifecycle.rs: a restart runs the same gate as a creation, with the principals that the box record names, before it sends the RPC
-      - crates/minimal/src/cmd/boxes/attach.rs: a resume runs the same gate
-      - crates/minimal/src/credential_approval.rs: a credential whose request is not Allowed in the run does not take effect, and the sealed values of an earlier run are not used
+      - crates/minimal/src/cmd/boxes/lifecycle.rs: the restart gate (UPOL-238)
+      - crates/minimal/src/cmd/boxes/attach.rs: the resume gate (UPOL-238)
       test: just test-one upol_restart_decides_requests_again
+      test: just test-one upol_resume_decides_requests_again
+      test: just test-one upol_restart_decides_each_start_category
+      test: just test-one upol_allow_once_holds_one_run
+      test: just test-one upol_restart_principals_from_box_record
+      test: just test-one upol_restart_ignored_network_item
       test: just test-one upol_restart_keeps_copied_and_installed_items
+  produces: none
+  consumes: none
+  proof: Restart a stopped box after a policy change and see its mounts, network items and start hooks decided again.
+  depends on:
+    - blocked by T62
+### T76 — Take no effect from a credential that is not Allowed at restart
+  slice: S13
+  kind: task
+  covers: UPOL-238
+  size: M
+  est: 200 code, 180 tests
+  executor: agent
+  difficulty: needs care
+  model: strongest
+  diagnostics: a credential that took no effect names the project, the credential and the outcome
+  observability: one log line for each credential decided at restart, with the outcome
+  layers:
+    - credential:
+      - crates/minimal/src/credential_approval.rs: the credential at restart (UPOL-238)
+      test: just test-one upol_restart_credential_not_allowed_takes_no_effect
+      test: just test-one upol_restart_does_not_reuse_sealed_values
+  produces: none
+  consumes: none
+  proof: Deny a credential in the policy for a stopped box, start it again, and see the box without that credential.
+  depends on:
+    - blocked by T75
+### T80 — Prove the restart and resume gate end to end
+  slice: S13
+  kind: integration
+  covers: none
+  size: S
+  est: 120 code, 70 tests
+  executor: agent
+  difficulty: routine
+  model: light
+  diagnostics: a failed case prints the box, the request and the outcome at each start
+  observability: the case reads the decision log lines
+  layers:
+    - e2e:
+      - crates/minimal/tests/cli.rs: the end-to-end case for restart and resume
+      test: just test-one upol_s13_end_to_end
   produces: none
   consumes: none
   proof: Change the policy for a stopped box, start it again, and see its mounts, network items, credentials and start hooks decided under the new policy, while a file copied into the box earlier is still there.
   depends on:
-    - blocked by T62
+    - blocked by T75
+    - blocked by T76
 ## Already exists
 None.
 ## Residue
